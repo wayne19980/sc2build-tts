@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -12,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -21,7 +22,24 @@ from sqlalchemy.orm import Session
 from .config import SCHEMA
 from .db import SessionLocal
 from .importer import import_folder, import_replay
+from .library_ops import (
+    FileOpError,
+    create_child_directory,
+    ensure_directory,
+    is_descendant_path,
+    is_same_path,
+    normalize_path,
+    path_key,
+    relocate_directory,
+    relocate_replay_file,
+    reveal_in_file_manager,
+    rewrite_path_prefix,
+    unique_dest_path,
+    validate_folder_name,
+    validate_replay_filename,
+)
 from .migrations import applied_versions, run_migrations
+from .parser import sha256_file
 
 
 def now_iso() -> str:
@@ -209,6 +227,26 @@ class ImportRequest(BaseModel):
 
 class ImportFileRequest(BaseModel):
     path: str
+    folder_id: int | None = None
+    file_action: Literal["none", "copy", "move"] = "none"
+    new_name: str | None = None
+
+
+class CreateFolderRequest(BaseModel):
+    path: str | None = None
+    parent_id: int | None = None
+    name: str | None = None
+
+
+class UpdateFolderRequest(BaseModel):
+    name: str | None = None
+    parent_id: int | None = None
+    move_to_root: bool = False
+
+
+class UpdateGameRequest(BaseModel):
+    file_name: str | None = None
+    folder_id: int | None = None
 
 
 @app.get("/api/health")
@@ -260,23 +298,247 @@ def create_import(request: ImportRequest) -> dict[str, Any]:
     return job.to_dict()
 
 
+def _game_brief(session: Session, game_id: int) -> dict[str, Any] | None:
+    game = session.execute(
+        text(
+            """
+            SELECT
+                g.id AS game_id,
+                g.folder_id,
+                f.name AS folder_name,
+                f.path AS folder_path,
+                g.file_name,
+                g.file_path,
+                g.file_size,
+                g.map_name,
+                g.duration_sec,
+                g.played_at
+            FROM games g
+            JOIN folders f ON f.id = g.folder_id
+            WHERE g.id = :game_id
+            """
+        ),
+        {"game_id": game_id},
+    ).mappings().first()
+    if game is None:
+        return None
+    players = rows(
+        session.execute(
+            text(
+                """
+                SELECT id, game_id, pid, name, race, result, is_winner
+                FROM game_players
+                WHERE game_id = :game_id
+                ORDER BY pid
+                """
+            ),
+            {"game_id": game_id},
+        )
+    )
+    payload = dict(game)
+    payload["player_details"] = players
+    return payload
+
+
+def _folder_info_row(session: Session, folder_id: int) -> dict[str, Any] | None:
+    row = session.execute(
+        text(
+            """
+            SELECT
+                f.id,
+                f.path,
+                f.name,
+                f.created_at,
+                count(g.id) AS game_count,
+                max(g.played_at) AS last_played
+            FROM folders f
+            LEFT JOIN games g ON g.folder_id = f.id
+            WHERE f.id = :folder_id
+            GROUP BY f.id
+            """
+        ),
+        {"folder_id": folder_id},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def _all_folder_rows(session: Session) -> list[dict[str, Any]]:
+    return rows(session.execute(text("SELECT id, path, name FROM folders")))
+
+
+def _descendant_folders(session: Session, root_path: str) -> list[dict[str, Any]]:
+    result = []
+    for folder in _all_folder_rows(session):
+        if is_descendant_path(folder["path"], root_path):
+            result.append(folder)
+    return result
+
+
 @app.post("/api/imports/file")
 def import_file(request: ImportFileRequest) -> dict[str, Any]:
-    path = Path(request.path).resolve()
-    if not path.is_file() or path.suffix.lower() != ".sc2replay":
-        raise HTTPException(status_code=400, detail=f"not a replay file: {path}")
+    src = Path(request.path).resolve()
+    if not src.is_file() or src.suffix.lower() != ".sc2replay":
+        raise HTTPException(status_code=400, detail=f"not a replay file: {src}")
 
     with SessionLocal() as session:
-        result = import_replay(session, path, path.parent)
-    if result.errors:
-        raise HTTPException(status_code=400, detail=result.errors[0].message)
+        file_hash = sha256_file(src)
+        existing_id = session.execute(
+            text("SELECT id FROM games WHERE file_hash = :h"), {"h": file_hash}
+        ).scalar()
+        if existing_id is not None:
+            brief = _game_brief(session, int(existing_id)) or {}
+            return {
+                **brief,
+                "folder_id": brief.get("folder_id"),
+                "game_id": int(existing_id),
+                "imported": 0,
+                "skipped": 1,
+                "already_exists": True,
+            }
 
-    return {
-        "folder_id": result.folder_id,
-        "game_id": result.game_ids[0] if result.game_ids else None,
-        "imported": len(result.imported),
-        "skipped": len(result.skipped),
-    }
+        target_folder_path: Path | None = None
+        if request.folder_id is not None:
+            folder_row = session.execute(
+                text("SELECT id, path FROM folders WHERE id = :id"),
+                {"id": request.folder_id},
+            ).mappings().first()
+            if folder_row is None:
+                raise HTTPException(status_code=404, detail="目标文件夹不存在")
+            target_folder_path = normalize_path(folder_row["path"])
+
+        actual_path = src
+        undo_action: Literal["none", "delete_copy", "move_back"] = "none"
+        try:
+            if request.file_action in {"copy", "move"} and target_folder_path is not None:
+                desired_name = (
+                    validate_replay_filename(request.new_name)
+                    if request.new_name
+                    else src.name
+                )
+                dest = (
+                    target_folder_path / desired_name
+                    if request.new_name
+                    else unique_dest_path(target_folder_path, desired_name)
+                )
+                actual_path = relocate_replay_file(
+                    src,
+                    target_folder_path,
+                    dest.name,
+                    action=request.file_action,
+                )
+                if not is_same_path(src, actual_path):
+                    undo_action = "move_back" if request.file_action == "move" else "delete_copy"
+            elif request.new_name:
+                desired_name = validate_replay_filename(request.new_name)
+                actual_path = relocate_replay_file(
+                    src,
+                    src.parent,
+                    desired_name,
+                    action="move",
+                )
+                if not is_same_path(src, actual_path):
+                    undo_action = "move_back"
+        except FileOpError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        result = import_replay(
+            session,
+            actual_path,
+            target_folder_path or actual_path.parent,
+        )
+        if result.errors:
+            try:
+                if undo_action == "move_back" and actual_path.exists():
+                    shutil.move(str(actual_path), str(src))
+                elif undo_action == "delete_copy" and actual_path.exists():
+                    actual_path.unlink()
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=result.errors[0].message)
+
+        game_id = result.game_ids[0] if result.game_ids else None
+        brief = _game_brief(session, game_id) if game_id is not None else {}
+        return {
+            **(brief or {}),
+            "folder_id": result.folder_id,
+            "game_id": game_id,
+            "imported": len(result.imported),
+            "skipped": len(result.skipped),
+            "already_exists": False,
+        }
+
+
+@app.post("/api/imports/raw")
+async def import_raw_file(
+    request: Request,
+    file_name: str = Query(...),
+    folder_id: int | None = Query(default=None),
+) -> dict[str, Any]:
+    if not file_name.lower().endswith(".sc2replay"):
+        raise HTTPException(status_code=400, detail="仅支持 .SC2Replay 文件")
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="文件内容为空")
+
+    import hashlib
+
+    file_hash = hashlib.sha256(body).hexdigest()
+    with SessionLocal() as session:
+        existing_id = session.execute(
+            text("SELECT id FROM games WHERE file_hash = :h"), {"h": file_hash}
+        ).scalar()
+        if existing_id is not None:
+            brief = _game_brief(session, int(existing_id)) or {}
+            return {
+                **brief,
+                "folder_id": brief.get("folder_id"),
+                "game_id": int(existing_id),
+                "imported": 0,
+                "skipped": 1,
+                "already_exists": True,
+            }
+
+        if folder_id is not None:
+            folder_row = session.execute(
+                text("SELECT id, path FROM folders WHERE id = :id"),
+                {"id": folder_id},
+            ).mappings().first()
+            if folder_row is None:
+                raise HTTPException(status_code=404, detail="目标文件夹不存在")
+            target_dir = normalize_path(folder_row["path"])
+        else:
+            first_folder = session.execute(
+                text("SELECT id, path FROM folders ORDER BY name LIMIT 1")
+            ).mappings().first()
+            if first_folder is None:
+                raise HTTPException(status_code=400, detail="请先选择或创建一个目标文件夹")
+            target_dir = normalize_path(first_folder["path"])
+
+        try:
+            dest = unique_dest_path(target_dir, file_name)
+        except FileOpError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        dest.write_bytes(body)
+        result = import_replay(session, dest, target_dir)
+        if result.errors:
+            try:
+                if dest.exists():
+                    dest.unlink()
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=result.errors[0].message)
+
+        game_id = result.game_ids[0] if result.game_ids else None
+        brief = _game_brief(session, game_id) if game_id is not None else {}
+        return {
+            **(brief or {}),
+            "folder_id": result.folder_id,
+            "game_id": game_id,
+            "imported": len(result.imported),
+            "skipped": len(result.skipped),
+            "already_exists": False,
+        }
 
 
 @app.get("/api/imports/{job_id}")
@@ -311,15 +573,179 @@ def list_folders(session: Session = Depends(get_session)) -> list[dict[str, Any]
     )
 
 
+@app.post("/api/folders", status_code=201)
+def create_folder(
+    request: CreateFolderRequest, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    try:
+        if request.parent_id is not None:
+            if not request.name:
+                raise FileOpError("目录名不能为空")
+            parent = session.execute(
+                text("SELECT id, path FROM folders WHERE id = :id"),
+                {"id": request.parent_id},
+            ).mappings().first()
+            if parent is None:
+                raise HTTPException(status_code=404, detail="父目录不存在")
+            target = create_child_directory(parent["path"], request.name)
+        elif request.path:
+            raw_path = Path(request.path).expanduser()
+            if not raw_path.is_absolute():
+                raise FileOpError("请输入绝对路径")
+            target = ensure_directory(raw_path)
+            if request.name:
+                target = create_child_directory(target, request.name)
+        else:
+            raise FileOpError("请提供 parent_id+name 或 path")
+    except FileOpError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"创建目录失败: {exc}") from exc
+
+    target_str = str(target)
+    existing = next(
+        (row for row in _all_folder_rows(session) if path_key(row["path"]) == path_key(target)),
+        None,
+    )
+    if existing is not None:
+        info = _folder_info_row(session, int(existing["id"]))
+        if info is not None:
+            return info
+
+    folder_id = session.execute(
+        text(
+            """
+            INSERT INTO folders (path, name)
+            VALUES (:path, :name)
+            RETURNING id
+            """
+        ),
+        {"path": target_str, "name": target.name},
+    ).scalar_one()
+    session.commit()
+    info = _folder_info_row(session, int(folder_id))
+    assert info is not None
+    return info
+
+
+@app.patch("/api/folders/{folder_id}")
+def update_folder(
+    folder_id: int,
+    request: UpdateFolderRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    folder = session.execute(
+        text("SELECT id, path, name FROM folders WHERE id = :id"),
+        {"id": folder_id},
+    ).mappings().first()
+    if folder is None:
+        raise HTTPException(status_code=404, detail="folder not found")
+
+    old_path = normalize_path(folder["path"])
+    try:
+        new_name = (
+            validate_folder_name(request.name) if request.name is not None else folder["name"]
+        )
+        if request.parent_id is not None:
+            parent = session.execute(
+                text("SELECT id, path FROM folders WHERE id = :id"),
+                {"id": request.parent_id},
+            ).mappings().first()
+            if parent is None:
+                raise HTTPException(status_code=404, detail="目标父目录不存在")
+            parent_path = normalize_path(parent["path"])
+            if is_same_path(parent_path, old_path) or is_descendant_path(parent_path, old_path):
+                raise FileOpError("不能将目录移动到自身或子目录中")
+            new_path = parent_path / new_name
+        else:
+            new_path = old_path.parent / new_name
+
+        # Guard against colliding with another tracked folder row in DB.
+        for other in _all_folder_rows(session):
+            if int(other["id"]) == folder_id:
+                continue
+            if path_key(other["path"]) == path_key(new_path):
+                raise HTTPException(status_code=409, detail="目标目录已存在")
+
+        relocated = relocate_directory(old_path, new_path)
+    except HTTPException:
+        raise
+    except FileOpError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"操作目录失败: {exc}") from exc
+
+    descendants = _descendant_folders(session, str(old_path))
+    affected_ids = [folder_id, *(int(row["id"]) for row in descendants)]
+    new_path_str = str(relocated)
+
+    session.execute(
+        text("UPDATE folders SET path = :path, name = :name WHERE id = :id"),
+        {"path": new_path_str, "name": relocated.name, "id": folder_id},
+    )
+    for child in descendants:
+        updated_child_path = rewrite_path_prefix(child["path"], old_path, relocated)
+        session.execute(
+            text("UPDATE folders SET path = :path WHERE id = :id"),
+            {"path": updated_child_path, "id": int(child["id"])},
+        )
+
+    games_in_tree = rows(
+        session.execute(
+            text("SELECT id, file_path FROM games WHERE folder_id = ANY(:ids)"),
+            {"ids": affected_ids},
+        )
+    )
+    for game in games_in_tree:
+        updated_file_path = rewrite_path_prefix(game["file_path"], old_path, relocated)
+        if updated_file_path != game["file_path"]:
+            session.execute(
+                text("UPDATE games SET file_path = :file_path WHERE id = :id"),
+                {"file_path": updated_file_path, "id": int(game["id"])},
+            )
+
+    session.commit()
+    info = _folder_info_row(session, folder_id)
+    assert info is not None
+    return info
+
+
 @app.delete("/api/folders/{folder_id}")
-def delete_folder(folder_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
-    result = session.execute(
-        text("DELETE FROM folders WHERE id = :folder_id"), {"folder_id": folder_id}
+def delete_folder(
+    folder_id: int,
+    delete_files: bool = Query(default=False),
+    recursive: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    folder = session.execute(
+        text("SELECT id, path, name FROM folders WHERE id = :id"),
+        {"id": folder_id},
+    ).mappings().first()
+    if folder is None:
+        raise HTTPException(status_code=404, detail="folder not found")
+
+    target_path = normalize_path(folder["path"])
+    if delete_files:
+        if target_path == target_path.parent:
+            raise HTTPException(status_code=400, detail="禁止删除磁盘根目录")
+
+    delete_ids = [folder_id]
+    if recursive or delete_files:
+        descendants = _descendant_folders(session, str(target_path))
+        delete_ids.extend(int(row["id"]) for row in descendants)
+
+    if delete_files and target_path.exists():
+        try:
+            shutil.rmtree(str(target_path))
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"删除磁盘目录失败: {exc}") from exc
+
+    session.execute(
+        text("DELETE FROM folders WHERE id = ANY(:ids)"),
+        {"ids": delete_ids},
     )
     session.commit()
-    if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail="folder not found")
-    return {"deleted": folder_id}
+    return {"deleted": folder_id, "deleted_ids": delete_ids, "deleted_files": delete_files}
 
 
 @app.get("/api/games")
@@ -352,22 +778,37 @@ def list_games(
 @app.get("/api/folders/{folder_id}/replays")
 def list_folder_replays(
     folder_id: int,
-    limit: int = Query(default=200, ge=1, le=1000),
+    include_subfolders: bool = Query(default=False),
+    limit: int = Query(default=500, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     session: Session = Depends(get_session),
 ) -> list[dict[str, Any]]:
+    folder_ids = [folder_id]
+    if include_subfolders:
+        root_folder = session.execute(
+            text("SELECT path FROM folders WHERE id = :id"), {"id": folder_id}
+        ).mappings().first()
+        if root_folder is not None:
+            folder_ids.extend(
+                int(row["id"]) for row in _descendant_folders(session, root_folder["path"])
+            )
+
     games = rows(
         session.execute(
             text(
                 """
-                SELECT *
-                FROM v_game_summary
-                WHERE folder_id = :folder_id
-                ORDER BY played_at DESC NULLS LAST, game_id DESC
+                SELECT
+                    vs.*,
+                    g.file_path,
+                    g.file_size
+                FROM v_game_summary vs
+                JOIN games g ON g.id = vs.game_id
+                WHERE vs.folder_id = ANY(:folder_ids)
+                ORDER BY vs.played_at DESC NULLS LAST, vs.game_id DESC
                 LIMIT :limit OFFSET :offset
                 """
             ),
-            {"folder_id": folder_id, "limit": limit, "offset": offset},
+            {"folder_ids": folder_ids, "limit": limit, "offset": offset},
         )
     )
     if not games:
@@ -526,6 +967,118 @@ def get_game(game_id: int, session: Session = Depends(get_session)) -> dict[str,
         "players": players,
         "event_counts": event_counts,
     }
+
+
+@app.patch("/api/games/{game_id}")
+def update_game(
+    game_id: int,
+    request: UpdateGameRequest,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    game = session.execute(
+        text("SELECT id, folder_id, file_path, file_name FROM games WHERE id = :id"),
+        {"id": game_id},
+    ).mappings().first()
+    if game is None:
+        raise HTTPException(status_code=404, detail="game not found")
+
+    target_folder_id = request.folder_id if request.folder_id is not None else int(game["folder_id"])
+    folder = session.execute(
+        text("SELECT id, path, name FROM folders WHERE id = :id"),
+        {"id": target_folder_id},
+    ).mappings().first()
+    if folder is None:
+        raise HTTPException(status_code=404, detail="目标文件夹不存在")
+
+    src_path = normalize_path(game["file_path"])
+    try:
+        desired_name = (
+            validate_replay_filename(request.file_name)
+            if request.file_name is not None
+            else game["file_name"]
+        )
+        dest_dir = normalize_path(folder["path"])
+        dest_path = dest_dir / desired_name
+
+        # If moving/renaming onto an existing tracked file, return 409 cleanly.
+        if not is_same_path(src_path, dest_path) and dest_path.exists():
+            raise HTTPException(status_code=409, detail=f"目标位置已存在同名文件: {desired_name}")
+
+        if src_path.is_file():
+            relocated = relocate_replay_file(src_path, dest_dir, desired_name, action="move")
+        else:
+            # File is already missing on disk: update DB record only if just renaming/re-homing.
+            relocated = dest_path
+    except HTTPException:
+        raise
+    except FileOpError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"移动或重命名录像失败: {exc}") from exc
+
+    session.execute(
+        text(
+            """
+            UPDATE games
+            SET folder_id = :folder_id, file_name = :file_name, file_path = :file_path
+            WHERE id = :id
+            """
+        ),
+        {
+            "folder_id": target_folder_id,
+            "file_name": relocated.name,
+            "file_path": str(relocated),
+            "id": game_id,
+        },
+    )
+    session.commit()
+    return {
+        "game_id": game_id,
+        "folder_id": target_folder_id,
+        "folder_name": folder["name"],
+        "folder_path": folder["path"],
+        "file_name": relocated.name,
+        "file_path": str(relocated),
+    }
+
+
+@app.delete("/api/games/{game_id}")
+def delete_game_endpoint(
+    game_id: int,
+    delete_file: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    game = session.execute(
+        text("SELECT id, file_path FROM games WHERE id = :id"), {"id": game_id}
+    ).mappings().first()
+    if game is None:
+        raise HTTPException(status_code=404, detail="game not found")
+
+    if delete_file:
+        target = normalize_path(game["file_path"])
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError as exc:
+                raise HTTPException(status_code=400, detail=f"删除磁盘文件失败: {exc}") from exc
+
+    session.execute(text("DELETE FROM games WHERE id = :id"), {"id": game_id})
+    session.commit()
+    return {"deleted": game_id, "deleted_file": delete_file}
+
+
+@app.post("/api/games/{game_id}/reveal")
+def reveal_game(game_id: int, session: Session = Depends(get_session)) -> dict[str, Any]:
+    game = session.execute(
+        text("SELECT file_path FROM games WHERE id = :id"), {"id": game_id}
+    ).mappings().first()
+    if game is None:
+        raise HTTPException(status_code=404, detail="game not found")
+    try:
+        reveal_in_file_manager(game["file_path"])
+    except FileOpError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"revealed": game["file_path"]}
 
 
 @app.get("/api/games/{game_id}/timeline")

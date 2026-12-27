@@ -4,11 +4,14 @@ import type {
   FolderReplay,
   GameDetail,
   GameSummary,
+  ImportFileAction,
+  ImportFileResult,
   ImportJob,
   ImportMode,
   PlayerStat,
   TechTiming,
   UnitLifecycle,
+  UpdateGameResult,
 } from './types-analysis'
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || 'http://127.0.0.1:8765'
@@ -19,8 +22,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   if (!response.ok) {
-    const text = await response.text()
-    throw new Error(`${response.status} ${response.statusText}: ${text}`)
+    const raw = await response.text()
+    let message = raw
+    try {
+      const parsed = JSON.parse(raw) as { detail?: string }
+      if (parsed.detail) message = parsed.detail
+    } catch {
+      // keep raw text
+    }
+    throw new Error(message || `${response.status} ${response.statusText}`)
   }
   return (await response.json()) as T
 }
@@ -29,11 +39,41 @@ export const api = {
   base: API_BASE,
   health: () => request<{ status: string; schema: string; migrations: string[] }>('/api/health'),
   folders: () => request<FolderInfo[]>('/api/folders'),
+  createFolder: (payload: { path?: string; parent_id?: number; name?: string }) =>
+    request<FolderInfo>('/api/folders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateFolder: (
+    folderId: number,
+    payload: { name?: string; parent_id?: number | null },
+  ) =>
+    request<FolderInfo>(`/api/folders/${folderId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   games: (folderId?: number) =>
     request<GameSummary[]>(`/api/games${folderId ? `?folder_id=${folderId}` : ''}`),
-  folderReplays: (folderId: number) =>
-    request<FolderReplay[]>(`/api/folders/${folderId}/replays`),
+  folderReplays: (folderId: number, includeSubfolders = false) =>
+    request<FolderReplay[]>(
+      `/api/folders/${folderId}/replays${includeSubfolders ? '?include_subfolders=true' : ''}`,
+    ),
   game: (gameId: number) => request<GameDetail>(`/api/games/${gameId}`),
+  updateGame: (
+    gameId: number,
+    payload: { file_name?: string; folder_id?: number },
+  ) =>
+    request<UpdateGameResult>(`/api/games/${gameId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteGame: (gameId: number, deleteFile = false) =>
+    request<{ deleted: number; deleted_file: boolean }>(
+      `/api/games/${gameId}?delete_file=${deleteFile ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  revealGame: (gameId: number) =>
+    request<{ revealed: string }>(`/api/games/${gameId}/reveal`, { method: 'POST' }),
   timeline: (gameId: number, playerId?: number) =>
     request<EventItem[]>(
       `/api/games/${gameId}/timeline${playerId ? `?player_id=${playerId}` : ''}`,
@@ -59,16 +99,51 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, mode }),
     }),
-  importFile: (path: string) =>
-    request<{ folder_id: number; game_id: number | null; imported: number; skipped: number }>(
-      '/api/imports/file',
-      {
-        method: 'POST',
-        body: JSON.stringify({ path }),
-      },
+  importFile: (
+    path: string,
+    options?: { folder_id?: number | null; file_action?: ImportFileAction; new_name?: string },
+  ) =>
+    request<ImportFileResult>('/api/imports/file', {
+      method: 'POST',
+      body: JSON.stringify({
+        path,
+        folder_id: options?.folder_id ?? null,
+        file_action: options?.file_action ?? 'none',
+        new_name: options?.new_name || null,
+      }),
+    }),
+  importRawFile: async (
+    file: File,
+    folderId?: number | null,
+  ): Promise<ImportFileResult> => {
+    const params = new URLSearchParams({ file_name: file.name })
+    if (folderId != null) params.set('folder_id', String(folderId))
+    const response = await fetch(`${API_BASE}/api/imports/raw?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    })
+    if (!response.ok) {
+      const raw = await response.text()
+      let message = raw
+      try {
+        const parsed = JSON.parse(raw) as { detail?: string }
+        if (parsed.detail) message = parsed.detail
+      } catch {
+        // keep raw text
+      }
+      throw new Error(message || `${response.status} ${response.statusText}`)
+    }
+    return (await response.json()) as ImportFileResult
+  },
+  deleteFolder: (
+    folderId: number,
+    options?: { deleteFiles?: boolean; recursive?: boolean },
+  ) =>
+    request<{ deleted: number; deleted_ids: number[]; deleted_files: boolean }>(
+      `/api/folders/${folderId}?delete_files=${options?.deleteFiles ? 'true' : 'false'}&recursive=${options?.recursive ? 'true' : 'false'}`,
+      { method: 'DELETE' },
     ),
-  deleteFolder: (folderId: number) =>
-    request<{ deleted: number }>(`/api/folders/${folderId}`, { method: 'DELETE' }),
   imports: () => request<ImportJob[]>('/api/imports'),
   importJob: (id: string) => request<ImportJob>(`/api/imports/${id}`),
 }

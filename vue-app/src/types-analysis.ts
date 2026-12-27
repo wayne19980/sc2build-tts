@@ -15,6 +15,8 @@ export interface GameSummary {
   folder_name: string
   folder_path: string
   file_name: string
+  file_path?: string
+  file_size?: number | null
   map_name: string | null
   duration_sec: number | null
   played_at: string | null
@@ -232,4 +234,45 @@ export interface ProductionTaskView {
 export interface ReplayBuildingCount {
   building: string
   count: number
+}
+
+export type LibraryViewMode = 'cards' | 'files'
+export type ImportFileAction = 'none' | 'copy' | 'move'
+export type ItemFilterTarget = 'self' | 'opponent' | 'either'
+
+export interface ImportFileResult {
+  folder_id: number
+  folder_name?: string
+  folder_path?: string
+  game_id: number | null
+  file_name?: string
+  file_path?: string
+  file_size?: number | null
+  map_name?: string | null
+  duration_sec?: number | null
+  played_at?: string | null
+  player_details?: Pick<
+    FolderReplayPlayer,
+    'id' | 'game_id' | 'pid' | 'name' | 'race' | 'result' | 'is_winner'
+  >[]
+  imported: number
+  skipped: number
+  already_exists?: boolean
+}
+
+export interface UpdateGameResult {
+  game_id: number
+  folder_id: number
+  folder_name: string
+  folder_path: string
+  file_name: string
+  file_path: string
+}
+
+export interface FolderTreeNode extends FolderInfo {
+  parentId: number | null
+  depth: number
+  hasChildren: boolean
+  subtreeCount: number
+  children: FolderTreeNode[]
 }

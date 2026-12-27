@@ -15,24 +15,46 @@ export async function pickDirectory(): Promise<string | null> {
   return typeof selected === 'string' ? selected : null
 }
 
-export async function pickReplayFile(): Promise<string | null> {
-  if (!isTauriRuntime()) return null
+export async function pickReplayFiles(): Promise<string[]> {
+  if (!isTauriRuntime()) return []
   const { open } = await import('@tauri-apps/plugin-dialog')
   const selected = await open({
-    multiple: false,
+    multiple: true,
     directory: false,
     filters: [{ name: 'SC2 Replay', extensions: ['SC2Replay', 'sc2replay'] }],
   })
-  return typeof selected === 'string' ? selected : null
+  if (!selected) return []
+  return Array.isArray(selected) ? selected : [selected]
+}
+
+export async function pickReplayFile(): Promise<string | null> {
+  const files = await pickReplayFiles()
+  return files[0] || null
+}
+
+export type DragDropPayload =
+  | { type: 'enter' | 'over' | 'drop'; paths: string[] }
+  | { type: 'leave' }
+
+export async function listenDragDropEvents(
+  callback: (payload: DragDropPayload) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {}
+  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  return getCurrentWindow().onDragDropEvent((event) => {
+    const p = event.payload
+    if (p.type === 'drop') callback({ type: 'drop', paths: p.paths })
+    else if (p.type === 'enter') callback({ type: 'enter', paths: p.paths })
+    else if (p.type === 'over') callback({ type: 'over', paths: [] })
+    else if (p.type === 'leave') callback({ type: 'leave' })
+  })
 }
 
 export async function listenDragDrop(
   callback: (paths: string[]) => void,
 ): Promise<() => void> {
-  if (!isTauriRuntime()) return () => {}
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
-  return getCurrentWindow().onDragDropEvent((event) => {
-    if (event.payload.type === 'drop') callback(event.payload.paths)
+  return listenDragDropEvents((payload) => {
+    if (payload.type === 'drop') callback(payload.paths)
   })
 }
 

@@ -12,30 +12,81 @@
             «
           </button>
         </div>
-        <section class="sidebar-section">
+        <section class="sidebar-section folders-section">
           <div class="section-heading">
-            <span>赛事文件夹</span>
-            <button class="icon-button" title="刷新" @click="loadFolders">↻</button>
+            <span>目录树</span>
+            <div class="heading-actions">
+              <button
+                class="icon-button"
+                title="新建目录"
+                @click="openCreateFolder(activeFolderId)"
+              >
+                +
+              </button>
+              <button class="icon-button" title="刷新" @click="loadFolders">↻</button>
+            </div>
           </div>
           <div class="folder-list">
             <div
-              v-for="folder in folders"
-              :key="folder.id"
+              v-for="node in visibleFolderNodes"
+              :key="node.id"
               class="folder-row"
-              :class="{ active: folder.id === activeFolderId }"
-              @click="selectFolder(folder)"
+              :class="{
+                active: node.id === activeFolderId,
+                'drop-target': dragOverFolderId === node.id,
+              }"
+              :style="{ paddingLeft: `${8 + node.depth * 14}px` }"
+              :title="node.path"
+              @click="selectFolder(node)"
+              @dragover.prevent="onFolderDragOver($event, node)"
+              @dragleave="onFolderDragLeave(node)"
+              @drop.prevent="onFolderDrop($event, node)"
             >
-              <span class="folder-name">{{ folder.name }}</span>
-              <span class="folder-count">{{ folder.game_count }}</span>
               <button
-                class="folder-delete"
-                title="删除文件夹"
-                @click.stop="removeFolder(folder)"
+                v-if="node.hasChildren"
+                class="folder-caret"
+                :title="expandedFolderIds.has(node.id) ? '折叠' : '展开'"
+                @click.stop="toggleFolderExpand(node.id)"
               >
-                ×
+                {{ expandedFolderIds.has(node.id) ? '▾' : '▸' }}
               </button>
+              <span v-else class="folder-caret-spacer" />
+              <span class="folder-glyph">{{ node.hasChildren ? '▤' : '▪' }}</span>
+              <span class="folder-name">{{ node.name }}</span>
+              <span class="folder-count">
+                {{
+                  node.hasChildren && node.subtreeCount !== node.game_count
+                    ? `${node.game_count}/${node.subtreeCount}`
+                    : node.game_count
+                }}
+              </span>
+              <div class="folder-actions" @click.stop>
+                <button
+                  class="folder-action"
+                  title="新建子目录"
+                  @click="openCreateFolder(node.id)"
+                >
+                  +
+                </button>
+                <button
+                  class="folder-action"
+                  title="重命名 / 移动"
+                  @click="openEditFolder(node)"
+                >
+                  ✎
+                </button>
+                <button
+                  class="folder-action danger"
+                  title="删除目录"
+                  @click="openDeleteFolder(node)"
+                >
+                  ×
+                </button>
+              </div>
             </div>
-            <div v-if="!folders.length" class="empty-hint">还没有导入文件夹</div>
+            <div v-if="!folders.length" class="empty-hint">
+              还没有目录，点击上方 + 新建或直接导入
+            </div>
           </div>
         </section>
 
@@ -386,12 +437,77 @@
 
       <ReplayLibrary
         v-else
+        ref="libraryRef"
         :replays="replays"
         :folder-name="activeFolderName"
         :loading="replaysLoading"
+        :has-subfolders="activeFolderHasChildren"
+        :include-subfolders="includeSubfolders"
+        :perspective-race="perspectiveRace"
         @open="selectGame"
+        @update:perspective-race="setPerspectiveRace"
+        @toggle-subfolders="setIncludeSubfolders"
+        @edit-replay="openEditReplay"
+        @delete-replay="openDeleteReplay"
+        @reveal-replay="revealReplay"
+        @drag-replay-start="draggingGameId = $event"
+        @drag-replay-end="onDragReplayEnd"
+        @pick-files="chooseReplayFiles"
+        @drop-browser-files="onDropBrowserFiles"
       />
     </main>
+
+    <div v-if="osDragging" class="os-drop-overlay">
+      <div class="os-drop-card">
+        <div class="os-drop-icon">＋</div>
+        <div class="os-drop-title">释放 .SC2Replay 或文件夹以导入整理</div>
+        <div class="os-drop-sub">支持一次拖入多个录像，导入前可选择目标目录</div>
+      </div>
+    </div>
+
+    <div v-if="toastMessage" class="toast-banner" :class="toastKind">
+      {{ toastMessage }}
+    </div>
+
+    <FolderModal
+      v-if="folderModalState"
+      :mode="folderModalState.mode"
+      :folders="folders"
+      :tree-options="allFolderOptions"
+      :folder="folderModalState.folder"
+      :initial-parent-id="folderModalState.parentId"
+      :busy="modalBusy"
+      :error="modalError"
+      @close="closeFolderModal"
+      @create="handleCreateFolder"
+      @edit="handleEditFolder"
+      @delete="handleDeleteFolder"
+    />
+
+    <ReplayActionModal
+      v-if="replayModalState"
+      :mode="replayModalState.mode"
+      :replay="replayModalState.replay"
+      :tree-options="allFolderOptions"
+      :perspective-race="perspectiveRace"
+      :busy="modalBusy"
+      :error="modalError"
+      @close="closeReplayModal"
+      @edit="handleEditReplay"
+      @delete="handleDeleteReplay"
+    />
+
+    <ImportOrganizeModal
+      v-if="pendingImportEntries"
+      :entries="pendingImportEntries"
+      :tree-options="allFolderOptions"
+      :default-folder-id="activeFolderId"
+      :perspective-race="perspectiveRace"
+      @close="pendingImportEntries = null"
+      @done="handleImportOrganizeDone"
+      @create-folder="openCreateFolder(activeFolderId)"
+      @open-game="openGameById"
+    />
 
   </div>
 </template>
@@ -405,6 +521,7 @@ import type {
   EventItem,
   FolderInfo,
   FolderReplay,
+  FolderTreeNode,
   GameDetail,
   GameSummary,
   ImportJob,
@@ -414,12 +531,14 @@ import type {
   PlayerInfo,
   PlayerStat,
   ProductionTaskView,
+  Race,
   SupplyInfo,
   TechTiming,
   UnitLifecycle,
   UpgradeStripRow,
 } from '../../types-analysis'
 import { AUTO_SPAWNED_UNITS, formatClock, itemIconUrl, raceFromName, resolveItem } from '../../data/catalog'
+import { buildFolderTree, flattenFolderTree } from '../../utils/replay'
 import {
   DEFAULT_UNIT_SECONDS,
   MORPH_SECONDS,
@@ -435,16 +554,20 @@ import {
   listenOverlayEvent,
   openOverlayWindow,
   pickDirectory,
-  pickReplayFile,
+  pickReplayFiles,
   positionOverlayWindow,
   registerOverlayShortcut,
-  listenDragDrop,
+  listenDragDropEvents,
+  type DragDropPayload,
   type OverlayMonitor,
 } from '../../composables/useTauri'
 import { useVoiceReader } from '../../composables/useVoiceReader'
 import { SC2_FASTER_REAL_FACTOR } from '../../utils'
 import { useLanguage } from '../../composables/useLanguage'
 import ConstructionStrip from './ConstructionStrip.vue'
+import FolderModal from './FolderModal.vue'
+import ImportOrganizeModal, { type PendingImportEntry } from './ImportOrganizeModal.vue'
+import ReplayActionModal from './ReplayActionModal.vue'
 import ReplayLibrary from './ReplayLibrary.vue'
 import ScaledTree from './ScaledTree.vue'
 import PlayerTreePanel from './PlayerTreePanel.vue'
@@ -455,6 +578,102 @@ const folders = ref<FolderInfo[]>([])
 const replays = ref<FolderReplay[]>([])
 const replaysLoading = ref(false)
 const activeFolderId = ref<number | null>(null)
+const includeSubfolders = ref(localStorage.getItem('sc2-include-subfolders') === '1')
+const expandedFolderIds = ref<Set<number>>(loadExpandedFolderIds())
+const perspectiveRace = ref<Race | null>(loadPerspectiveRace())
+const libraryRef = ref<InstanceType<typeof ReplayLibrary> | null>(null)
+
+const draggingGameId = ref<number | null>(null)
+const dragOverFolderId = ref<number | null>(null)
+const osDragging = ref(false)
+
+const modalBusy = ref(false)
+const modalError = ref('')
+const folderModalState = ref<{
+  mode: 'create' | 'edit' | 'delete'
+  folder?: FolderInfo | null
+  parentId?: number | null
+} | null>(null)
+const replayModalState = ref<{
+  mode: 'edit' | 'delete'
+  replay: FolderReplay
+} | null>(null)
+const pendingImportEntries = ref<PendingImportEntry[] | null>(null)
+
+const toastMessage = ref('')
+const toastKind = ref<'ok' | 'err'>('ok')
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+
+function loadExpandedFolderIds(): Set<number> {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sc2-expanded-folders') || '[]')
+    return new Set(Array.isArray(raw) ? raw.map(Number).filter(Number.isFinite) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveExpandedFolderIds() {
+  localStorage.setItem('sc2-expanded-folders', JSON.stringify([...expandedFolderIds.value]))
+}
+
+function loadPerspectiveRace(): Race | null {
+  const raw = localStorage.getItem('sc2-filter-race')
+  return raw === 'T' || raw === 'P' || raw === 'Z' ? raw : null
+}
+
+function setPerspectiveRace(race: Race | null) {
+  perspectiveRace.value = race
+  if (race) localStorage.setItem('sc2-filter-race', race)
+  else localStorage.removeItem('sc2-filter-race')
+}
+
+function showToast(message: string, kind: 'ok' | 'err' = 'ok') {
+  toastMessage.value = message
+  toastKind.value = kind
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toastMessage.value = ''
+  }, 3000)
+}
+
+const folderTree = computed(() => buildFolderTree(folders.value))
+const visibleFolderNodes = computed(() =>
+  flattenFolderTree(folderTree.value, expandedFolderIds.value),
+)
+const allFolderOptions = computed(() => flattenFolderTree(folderTree.value))
+const activeFolderHasChildren = computed(() => {
+  if (activeFolderId.value == null) return false
+  return allFolderOptions.value.some(
+    (node) => node.id === activeFolderId.value && node.hasChildren,
+  )
+})
+
+function toggleFolderExpand(folderId: number) {
+  const next = new Set(expandedFolderIds.value)
+  if (next.has(folderId)) next.delete(folderId)
+  else next.add(folderId)
+  expandedFolderIds.value = next
+  saveExpandedFolderIds()
+}
+
+function ensureFolderExpanded(folderId: number) {
+  if (!expandedFolderIds.value.has(folderId)) {
+    const next = new Set(expandedFolderIds.value)
+    next.add(folderId)
+    expandedFolderIds.value = next
+    saveExpandedFolderIds()
+  }
+}
+
+function setIncludeSubfolders(value: boolean) {
+  includeSubfolders.value = value
+  localStorage.setItem('sc2-include-subfolders', value ? '1' : '0')
+  if (activeFolderId.value !== null) {
+    void loadGames(activeFolderId.value)
+  }
+}
+
 const activeGameId = ref<number | null>(null)
 const activeGame = ref<GameDetail | null>(null)
 const activePlayerId = ref<number | null>(null)
@@ -895,8 +1114,15 @@ onMounted(() => {
     void listMonitors().then((items) => {
       monitors.value = items
     })
-    void listenDragDrop((paths) => {
-      void handleDropPaths(paths)
+    void listenDragDropEvents((payload: DragDropPayload) => {
+      if (payload.type === 'enter' || payload.type === 'over') {
+        osDragging.value = true
+      } else if (payload.type === 'leave') {
+        osDragging.value = false
+      } else if (payload.type === 'drop') {
+        osDragging.value = false
+        void handleDropPaths(payload.paths)
+      }
     })
       .then((unlisten) => {
         dragUnlisten = unlisten
@@ -930,6 +1156,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleViewport)
   dragUnlisten?.()
   if (importTimer) clearTimeout(importTimer)
+  if (toastTimer) clearTimeout(toastTimer)
   if (overlaySyncTimer) clearTimeout(overlaySyncTimer)
   overlayUnlisten?.()
   void overlayShortcutUnregister?.()
@@ -1026,7 +1253,7 @@ async function selectFolder(folder: FolderInfo) {
 async function loadGames(folderId: number) {
   replaysLoading.value = true
   try {
-    replays.value = await api.folderReplays(folderId)
+    replays.value = await api.folderReplays(folderId, includeSubfolders.value)
     if (activeGameId.value && !replays.value.some((game) => game.game_id === activeGameId.value)) {
       activeGameId.value = null
       activeGame.value = null
@@ -1038,7 +1265,7 @@ async function loadGames(folderId: number) {
   }
 }
 
-async function selectGame(game: GameSummary) {
+async function selectGame(game: GameSummary, preferredRace?: Race | null) {
   activeGameId.value = game.game_id
   pause()
   time.value = 0
@@ -1059,13 +1286,32 @@ async function selectGame(game: GameSummary) {
     tech.value = techRows
     timeline.value = timelineRows
     playerStats.value = statRows
-    activePlayerId.value = detail.players[0]?.id || null
+    const targetRace = preferredRace ?? perspectiveRace.value
+    const matchedPlayer = targetRace
+      ? detail.players.find((player) => raceFromName(player.race) === targetRace)
+      : null
+    activePlayerId.value = matchedPlayer?.id || detail.players[0]?.id || null
     splitView.value = detail.players.length >= 2 && window.innerWidth >= 1100
     sidebarCollapsed.value = true
     closeVoice()
     if (overlayEnabled.value) enableVoice(true)
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function openGameById(gameId: number) {
+  pendingImportEntries.value = null
+  const found = replays.value.find((item) => item.game_id === gameId)
+  if (found) {
+    await selectGame(found, perspectiveRace.value)
+    return
+  }
+  try {
+    const detail = await api.game(gameId)
+    await selectGame(detail.game, perspectiveRace.value)
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
   }
 }
 
@@ -1149,49 +1395,161 @@ function raceLetter(raceName: string | null): string {
   return raceFromName(raceName) || '?'
 }
 
+function makeEntryFromPath(path: string): PendingImportEntry {
+  const parts = path.split(/[\\/]/)
+  const label = parts[parts.length - 1] || path
+  return {
+    id: `${path}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    path,
+    sourceLabel: label,
+    status: 'pending',
+    editStem: '',
+    editFolderId: activeFolderId.value,
+    origStem: '',
+    origFolderId: activeFolderId.value,
+  }
+}
+
+function makeEntryFromFile(file: File): PendingImportEntry {
+  return {
+    id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    file,
+    sourceLabel: file.name,
+    status: 'pending',
+    editStem: '',
+    editFolderId: activeFolderId.value,
+    origStem: '',
+    origFolderId: activeFolderId.value,
+  }
+}
+
 async function chooseReplay() {
+  await chooseReplayFiles()
+}
+
+async function chooseReplayFiles() {
+  if (!isDesktop) {
+    libraryRef.value?.openBrowserFilePicker()
+    return
+  }
   try {
-    const selected = await pickReplayFile()
-    if (selected) await importSingleFile(selected)
+    const selected = await pickReplayFiles()
+    if (selected.length) {
+      pendingImportEntries.value = selected.map(makeEntryFromPath)
+    }
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   }
+}
+
+function onDropBrowserFiles(files: File[]) {
+  if (!files.length) return
+  pendingImportEntries.value = files.map(makeEntryFromFile)
 }
 
 async function handleDropPaths(paths: string[]) {
-  const first = paths[0]
-  if (!first) return
-  if (first.toLowerCase().endsWith(".sc2replay")) {
-    await importSingleFile(first)
-  } else {
-    importPath.value = first
-    await startImport()
+  if (!paths.length) return
+  const replayPaths = paths.filter((p) => p.toLowerCase().endsWith('.sc2replay'))
+  if (replayPaths.length) {
+    pendingImportEntries.value = replayPaths.map(makeEntryFromPath)
+    return
+  }
+  importPath.value = paths[0]
+  await startImport()
+}
+
+async function handleImportOrganizeDone(targetFolderId: number | null) {
+  folders.value = await api.folders()
+  if (targetFolderId != null) {
+    activeFolderId.value = targetFolderId
+    await loadGames(targetFolderId)
+  } else if (activeFolderId.value != null) {
+    await loadGames(activeFolderId.value)
   }
 }
 
-async function importSingleFile(path: string) {
-  if (importing.value) return
-  importing.value = true
-  error.value = ""
+// Folder CRUD modal handlers
+function openCreateFolder(parentId?: number | null) {
+  modalError.value = ''
+  folderModalState.value = { mode: 'create', parentId: parentId ?? null }
+}
+
+function openEditFolder(folder: FolderInfo) {
+  modalError.value = ''
+  folderModalState.value = { mode: 'edit', folder }
+}
+
+function openDeleteFolder(folder: FolderInfo) {
+  modalError.value = ''
+  folderModalState.value = { mode: 'delete', folder }
+}
+
+function closeFolderModal() {
+  if (modalBusy.value) return
+  folderModalState.value = null
+  modalError.value = ''
+}
+
+async function handleCreateFolder(payload: {
+  parent_id?: number
+  name?: string
+  path?: string
+}) {
+  modalBusy.value = true
+  modalError.value = ''
   try {
-    const result = await api.importFile(path)
+    const created = await api.createFolder(payload)
+    if (payload.parent_id != null) ensureFolderExpanded(payload.parent_id)
     folders.value = await api.folders()
-    activeFolderId.value = result.folder_id
-    await loadGames(result.folder_id)
-    const replay = replays.value.find((item) => item.game_id === result.game_id)
-    if (replay) await selectGame(replay)
+    folderModalState.value = null
+    activeFolderId.value = created.id
+    await loadGames(created.id)
+    showToast(`已创建目录「${created.name}」`)
   } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
+    modalError.value = exc instanceof Error ? exc.message : String(exc)
   } finally {
-    importing.value = false
+    modalBusy.value = false
   }
 }
 
-async function removeFolder(folder: FolderInfo) {
-  if (!window.confirm(`删除文件夹「${folder.name}」及其中全部对局？`)) return
+async function handleEditFolder(payload: {
+  folderId: number
+  name: string
+  parent_id?: number
+}) {
+  modalBusy.value = true
+  modalError.value = ''
   try {
-    await api.deleteFolder(folder.id)
-    if (activeFolderId.value === folder.id) {
+    const updated = await api.updateFolder(payload.folderId, {
+      name: payload.name,
+      parent_id: payload.parent_id,
+    })
+    if (payload.parent_id != null) ensureFolderExpanded(payload.parent_id)
+    folders.value = await api.folders()
+    folderModalState.value = null
+    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    showToast(`已更新目录「${updated.name}」`)
+  } catch (exc) {
+    modalError.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    modalBusy.value = false
+  }
+}
+
+async function handleDeleteFolder(payload: {
+  folderId: number
+  deleteFiles: boolean
+  recursive: boolean
+}) {
+  modalBusy.value = true
+  modalError.value = ''
+  try {
+    const result = await api.deleteFolder(payload.folderId, {
+      deleteFiles: payload.deleteFiles,
+      recursive: payload.recursive,
+    })
+    folderModalState.value = null
+    if (activeFolderId.value != null && result.deleted_ids.includes(activeFolderId.value)) {
       activeFolderId.value = null
       activeGameId.value = null
       activeGame.value = null
@@ -1201,8 +1559,112 @@ async function removeFolder(folder: FolderInfo) {
       closeVoice()
     }
     await loadFolders()
+    showToast(payload.deleteFiles ? '已删除目录及磁盘文件' : '已从录像库移出目录')
   } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
+    modalError.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    modalBusy.value = false
+  }
+}
+
+// Replay file action modal handlers
+function openEditReplay(replay: FolderReplay) {
+  modalError.value = ''
+  replayModalState.value = { mode: 'edit', replay }
+}
+
+function openDeleteReplay(replay: FolderReplay) {
+  modalError.value = ''
+  replayModalState.value = { mode: 'delete', replay }
+}
+
+function closeReplayModal() {
+  if (modalBusy.value) return
+  replayModalState.value = null
+  modalError.value = ''
+}
+
+async function handleEditReplay(payload: {
+  gameId: number
+  file_name: string
+  folder_id: number
+}) {
+  modalBusy.value = true
+  modalError.value = ''
+  try {
+    const updated = await api.updateGame(payload.gameId, {
+      file_name: payload.file_name,
+      folder_id: payload.folder_id,
+    })
+    replayModalState.value = null
+    folders.value = await api.folders()
+    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    showToast(`已更新为 ${updated.file_name}`)
+  } catch (exc) {
+    modalError.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    modalBusy.value = false
+  }
+}
+
+async function handleDeleteReplay(payload: { gameId: number; deleteFile: boolean }) {
+  modalBusy.value = true
+  modalError.value = ''
+  try {
+    await api.deleteGame(payload.gameId, payload.deleteFile)
+    replayModalState.value = null
+    folders.value = await api.folders()
+    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    showToast(payload.deleteFile ? '已删除录像及磁盘文件' : '已移出录像库')
+  } catch (exc) {
+    modalError.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    modalBusy.value = false
+  }
+}
+
+async function revealReplay(replay: FolderReplay) {
+  try {
+    await api.revealGame(replay.game_id)
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
+  }
+}
+
+// Drag replay from library onto a sidebar folder to move it
+function onFolderDragOver(event: DragEvent, node: FolderTreeNode) {
+  if (draggingGameId.value != null || event.dataTransfer?.types.includes('application/x-sc2-game-id')) {
+    dragOverFolderId.value = node.id
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  }
+}
+
+function onFolderDragLeave(node: FolderTreeNode) {
+  if (dragOverFolderId.value === node.id) dragOverFolderId.value = null
+}
+
+function onDragReplayEnd() {
+  draggingGameId.value = null
+  dragOverFolderId.value = null
+}
+
+async function onFolderDrop(event: DragEvent, node: FolderTreeNode) {
+  const rawId = event.dataTransfer?.getData('application/x-sc2-game-id')
+  const gameId = rawId ? Number(rawId) : draggingGameId.value
+  draggingGameId.value = null
+  dragOverFolderId.value = null
+  if (!gameId || !Number.isFinite(gameId)) return
+
+  const replay = replays.value.find((item) => item.game_id === gameId)
+  if (replay && replay.folder_id === node.id) return
+
+  try {
+    await api.updateGame(gameId, { folder_id: node.id })
+    folders.value = await api.folders()
+    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    showToast(`已移动到「${node.name}」`)
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
   }
 }
 
@@ -1529,12 +1991,27 @@ function pollImport(jobId: string) {
   height: 24px;
 }
 
+.folders-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.heading-actions {
+  display: flex;
+  gap: 4px;
+}
+
 .folder-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 150px;
+  gap: 2px;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #31527a transparent;
 }
 
 .folder-row,
@@ -1545,15 +2022,16 @@ function pollImport(jobId: string) {
   color: #c6d6ea;
   text-align: left;
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: 7px;
 }
 
 .folder-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
-  font-size: 13px;
+  gap: 4px;
+  padding: 6px 6px 6px 8px;
+  font-size: 12px;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
 .folder-row:hover,
@@ -1565,6 +2043,38 @@ function pollImport(jobId: string) {
 .game-row.active {
   border-color: #2f6caf;
   background: linear-gradient(90deg, rgba(47, 108, 175, 0.22), rgba(47, 108, 175, 0.06));
+}
+
+.folder-row.drop-target {
+  border-color: #58a6ff;
+  background: rgba(88, 166, 255, 0.22);
+}
+
+.folder-caret {
+  flex: none;
+  width: 14px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #6b88ab;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.folder-caret:hover {
+  color: #dcecff;
+}
+
+.folder-caret-spacer {
+  flex: none;
+  width: 14px;
+}
+
+.folder-glyph {
+  flex: none;
+  color: #5d8ec2;
+  font-size: 10px;
 }
 
 .folder-name {
@@ -1580,33 +2090,115 @@ function pollImport(jobId: string) {
   min-width: 18px;
   margin-left: auto;
   color: #5f7d9f;
-  font-size: 11px;
+  font-size: 10px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-.folder-delete {
+.folder-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
   flex: none;
+}
+
+.folder-row:hover .folder-actions,
+.folder-row.active .folder-actions {
+  display: flex;
+}
+
+.folder-row:hover .folder-count,
+.folder-row.active .folder-count {
+  display: none;
+}
+
+.folder-action {
   width: 18px;
   height: 18px;
   padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #4f6b8c;
-  font-size: 14px;
-  line-height: 16px;
+  color: #6e8bad;
+  font-size: 11px;
+  line-height: 1;
   cursor: pointer;
-  opacity: 0;
 }
 
-.folder-row:hover .folder-delete,
-.folder-row.active .folder-delete {
-  opacity: 1;
+.folder-action:hover {
+  background: #173456;
+  color: #eef6ff;
 }
 
-.folder-delete:hover {
-  background: rgba(248, 81, 73, 0.18);
+.folder-action.danger:hover {
+  background: rgba(248, 81, 73, 0.22);
   color: #ff8c8c;
+}
+
+.os-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 13, 28, 0.72);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.os-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 36px 56px;
+  border: 2px dashed #58a6ff;
+  border-radius: 16px;
+  background: rgba(14, 34, 62, 0.92);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+}
+
+.os-drop-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(88, 166, 255, 0.2);
+  color: #8cc4ff;
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.os-drop-title {
+  color: #eef6ff;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.os-drop-sub {
+  color: #89a9cc;
+  font-size: 12px;
+}
+
+.toast-banner {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 95;
+  padding: 9px 14px;
+  border-radius: 8px;
+  border: 1px solid #2b598a;
+  background: rgba(12, 32, 56, 0.95);
+  color: #e6f2ff;
+  font-size: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.toast-banner.err {
+  border-color: #b84242;
+  background: rgba(68, 22, 22, 0.95);
+  color: #ffd0d0;
 }
 
 .import-section {
