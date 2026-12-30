@@ -251,17 +251,21 @@
           <div class="import-buttons">
             <button
               class="primary-button"
-              :disabled="!activeAccountPath || scanningInbox"
-              @click="scanCurrentAccountInbox"
+              :disabled="!activeDiskPath || scanningInbox"
+              @click="scanFolderForOrganize(activeDiskPath, organizeRecursive)"
             >
               {{
                 scanningInbox
                   ? '扫描中…'
-                  : activeAccountRootCount > 0
-                    ? `整理待整理录像 (${activeAccountRootCount})`
-                    : '整理本账号根目录'
+                  : activeDiskNode?.is_root
+                    ? `整理根目录 (${activeAccountRootCount})`
+                    : `整理当前目录${organizeRecursive ? ' (含子)' : ''}`
               }}
             </button>
+            <label class="recursive-toggle" title="整理当前目录时是否递归扫描下属子目录">
+              <input v-model="organizeRecursive" type="checkbox" />
+              <span>含子目录 (Recursive)</span>
+            </label>
             <button
               class="ghost-button file-button"
               :disabled="!activeDiskPath || importing"
@@ -611,6 +615,7 @@
         @pick-files="chooseReplayFiles"
         @drop-browser-files="onDropBrowserFiles"
         @analyze-folder="analyzeActiveFolder"
+        @organize-folder="scanFolderForOrganize(activeDiskPath, includeSubfolders)"
       />
     </main>
 
@@ -861,6 +866,10 @@ const pendingImportEntries = ref<PendingImportEntry[] | null>(null)
 const pendingSiblingFolders = ref<SiblingFolder[]>([])
 const pendingSourceTitle = ref('')
 const scanningInbox = ref(false)
+const organizeRecursive = ref(localStorage.getItem('sc2-organize-recursive') === '1')
+watch(organizeRecursive, (val) => {
+  localStorage.setItem('sc2-organize-recursive', val ? '1' : '0')
+})
 
 const toastMessage = ref('')
 const toastKind = ref<'ok' | 'err'>('ok')
@@ -1890,21 +1899,25 @@ async function handleDropPaths(paths: string[]) {
   await startImport()
 }
 
-async function scanCurrentAccountInbox() {
-  if (!activeAccountPath.value) return
+async function scanFolderForOrganize(targetDir: string, recursive: boolean) {
+  const target = targetDir || activeAccountPath.value
+  if (!target) return
   scanningInbox.value = true
   error.value = ''
   try {
-    const result = await api.listFsReplays(activeAccountPath.value)
+    const result = await api.listFsReplays(target, {
+      recursive,
+      libraryRoot: activeAccountPath.value || undefined,
+    })
     if (!result.items.length) {
-      showToast('当前账号根目录没有待整理的 .SC2Replay 文件')
+      showToast(recursive ? '该目录及子目录下没有 .SC2Replay 文件' : '该目录顶层没有 .SC2Replay 文件')
       return
     }
     pendingSiblingFolders.value = result.sibling_folders || []
-    const label = activeAccount.value
-      ? `${activeAccount.value.region_label} · ${activeAccount.value.player_name || activeAccount.value.account_id}`
-      : result.root_path
-    pendingSourceTitle.value = `整理当前账号 · ${label}`
+    const dirLabel = isSamePathKey(target, activeAccountPath.value)
+      ? `${activeAccount.value?.region_label || ''} · ${activeAccount.value?.player_name || activeAccount.value?.account_id || '根目录'}`
+      : activeDiskNode.value?.name || target
+    pendingSourceTitle.value = `整理 · ${dirLabel}${recursive ? ' (含子目录)' : ''}`
     pendingImportEntries.value = result.items.map((meta) => ({
       id: `${meta.path}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       path: meta.path,
@@ -3046,6 +3059,16 @@ function pollImport(jobId: string) {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.recursive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 0;
+  color: #84a3c7;
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .import-buttons {

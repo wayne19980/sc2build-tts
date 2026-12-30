@@ -237,22 +237,79 @@ def parse_replay(path: str | Path, file_hash: str | None = None) -> ParsedReplay
     fps = display_fps(replay, st_data)
     players: list[ParsedPlayer] = []
 
-    for player in replay.players:
-        st_player = st_data.get("players", {}).get(player.pid, {})
-        players.append(
-            ParsedPlayer(
-                pid=int(player.pid),
-                name=str(player.name),
-                race=str(getattr(player, "play_race", None) or getattr(player, "pick_race", None) or ""),
-                team=int(st_player.get("team")) if st_player.get("team") is not None else None,
-                result=st_player.get("result"),
-                is_winner=bool(st_player.get("is_winner", False)),
-                is_human=bool(getattr(player, "is_human", False)),
-                uid=int(st_player["uid"]) if st_player.get("uid") is not None else None,
-                color=st_player.get("color"),
-                build_order=list(st_player.get("buildOrder", [])),
+    is_archon = "archon" in str(getattr(replay, "type", "") or "").lower() or any(
+        str(getattr(player, "pick_race", "") or "").strip().lower() == "unknown"
+        for player in replay.players
+    )
+    teams = list(getattr(replay, "teams", []) or [])
+    pid_to_slot: dict[int, int] = {}
+
+    if is_archon and len(teams) == 2:
+        # In SC2 Archon mode, tracker events, stats, and spawningtool's
+        # buildOrder/abilities are all keyed by team number (1 / 2), not
+        # individual player.pid (1..4). Collapse each team into one slot.
+        for team_idx, team in enumerate(teams, start=1):
+            members = list(getattr(team, "players", []) or [])
+            if not members:
+                continue
+            slot_pid = int(getattr(team, "number", None) or team_idx)
+            for member in members:
+                pid_to_slot[int(member.pid)] = slot_pid
+            first = members[0]
+            st_slot = st_data.get("players", {}).get(slot_pid, {})
+            team_name = " + ".join(str(member.name) for member in members)
+            team_race = str(
+                next(
+                    (
+                        getattr(member, "play_race", None)
+                        for member in members
+                        if getattr(member, "play_race", None)
+                    ),
+                    getattr(first, "pick_race", None) or "",
+                )
             )
-        )
+            team_winner = any(
+                bool(st_data.get("players", {}).get(member.pid, {}).get("is_winner", False))
+                or str(getattr(member, "result", "") or "").lower() == "win"
+                for member in members
+            )
+            team_result = (
+                "Win"
+                if team_winner
+                else (getattr(first, "result", None) or "Loss")
+            )
+            players.append(
+                ParsedPlayer(
+                    pid=slot_pid,
+                    name=team_name,
+                    race=team_race,
+                    team=slot_pid,
+                    result=team_result,
+                    is_winner=team_winner,
+                    is_human=any(bool(getattr(member, "is_human", False)) for member in members),
+                    uid=int(st_slot["uid"]) if st_slot.get("uid") is not None else None,
+                    color=st_slot.get("color"),
+                    build_order=list(st_slot.get("buildOrder", [])),
+                )
+            )
+    else:
+        for player in replay.players:
+            st_player = st_data.get("players", {}).get(player.pid, {})
+            pid_to_slot[int(player.pid)] = int(player.pid)
+            players.append(
+                ParsedPlayer(
+                    pid=int(player.pid),
+                    name=str(player.name),
+                    race=str(getattr(player, "play_race", None) or getattr(player, "pick_race", None) or ""),
+                    team=int(st_player.get("team")) if st_player.get("team") is not None else None,
+                    result=st_player.get("result"),
+                    is_winner=bool(st_player.get("is_winner", False)),
+                    is_human=bool(getattr(player, "is_human", False)),
+                    uid=int(st_player["uid"]) if st_player.get("uid") is not None else None,
+                    color=st_player.get("color"),
+                    build_order=list(st_player.get("buildOrder", [])),
+                )
+            )
 
     parsed_events: list[ParsedEvent] = []
     seen_stats: set[tuple[int, float]] = set()

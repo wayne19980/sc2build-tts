@@ -80,10 +80,15 @@ export const api = {
     ),
   revealGame: (gameId: number) =>
     request<{ revealed: string }>(`/api/games/${gameId}/reveal`, { method: 'POST' }),
-  listFsReplays: (path: string) =>
-    request<ListFsReplaysResult>(
-      `/api/fs/list-replays?path=${encodeURIComponent(path)}`,
-    ),
+  listFsReplays: (
+    path: string,
+    options?: { recursive?: boolean; libraryRoot?: string },
+  ) => {
+    const params = new URLSearchParams({ path })
+    if (options?.recursive) params.set('recursive', 'true')
+    if (options?.libraryRoot) params.set('library_root', options.libraryRoot)
+    return request<ListFsReplaysResult>(`/api/fs/list-replays?${params.toString()}`)
+  },
   sc2Accounts: (path?: string) =>
     request<{
       root_path: string

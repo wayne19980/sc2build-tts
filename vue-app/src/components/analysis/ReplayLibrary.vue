@@ -18,6 +18,18 @@
             <span>含子目录</span>
           </label>
           <button
+            class="organize-btn"
+            :disabled="analyzingFolder || !replays.length"
+            :title="
+              includeSubfolders
+                ? '批量重命名并整理当前目录及其子目录'
+                : '批量重命名并整理当前目录'
+            "
+            @click="$emit('organize-folder')"
+          >
+            {{ includeSubfolders ? '整理本目录(含子)' : '整理本目录' }}
+          </button>
+          <button
             v-if="unanalyzedCount > 0"
             class="analyze-btn"
             :disabled="analyzingFolder"
@@ -534,6 +546,7 @@ const emit = defineEmits<{
   (event: 'pick-files'): void
   (event: 'drop-browser-files', files: File[]): void
   (event: 'analyze-folder'): void
+  (event: 'organize-folder'): void
 }>()
 
 const totalCount = computed(() => props.totalCount ?? props.replays.length)
@@ -933,6 +946,7 @@ function techName(tech: string): string {
   font-weight: 700;
 }
 
+.organize-btn,
 .analyze-btn {
   margin-top: 4px;
   height: 24px;
@@ -945,13 +959,21 @@ function techName(tech: string): string {
   cursor: pointer;
 }
 
+.organize-btn {
+  border-color: #355880;
+  background: rgba(18, 41, 68, 0.6);
+  color: #bcd6f2;
+}
+
+.organize-btn:hover:not(:disabled),
 .analyze-btn:hover:not(:disabled) {
   background: rgba(29, 87, 148, 0.58);
   color: #fff;
 }
 
+.organize-btn:disabled,
 .analyze-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 

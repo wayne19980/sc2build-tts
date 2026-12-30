@@ -23,8 +23,8 @@
           <label v-if="hasDiskPaths" class="field">
             <span>执行模式</span>
             <select v-model="runMode">
-              <option value="organize-only">仅重命名并归类（替代 prettyPrint.bat）</option>
-              <option value="import-and-parse">归类并解析入库（用于科技树/复盘）</option>
+              <option value="organize-only">仅重命名并移动（不深度分析，默认）</option>
+              <option value="import-and-parse">重命名、移动并深度分析入库</option>
             </select>
           </label>
           <div v-else class="field">
@@ -347,7 +347,9 @@ const localSiblings = ref<SiblingFolder[]>(props.siblingFolders ? [...props.sibl
 const classifying = ref(false)
 const phase = ref<'configure' | 'processing' | 'review'>('configure')
 const runMode = ref<RunMode>(
-  (localStorage.getItem('sc2-organize-run-mode') as RunMode) || 'import-and-parse',
+  localStorage.getItem('sc2-organize-run-mode-v2') === 'import-and-parse'
+    ? 'import-and-parse'
+    : 'organize-only',
 )
 const fileAction = ref<ImportFileAction>(
   (localStorage.getItem('sc2-drop-action') as ImportFileAction) || 'move',
@@ -580,7 +582,7 @@ onMounted(async () => {
 
 async function startExecute() {
   if (!canStart.value) return
-  localStorage.setItem('sc2-organize-run-mode', runMode.value)
+  localStorage.setItem('sc2-organize-run-mode-v2', runMode.value)
   localStorage.setItem('sc2-drop-action', fileAction.value)
   error.value = ''
   phase.value = 'processing'

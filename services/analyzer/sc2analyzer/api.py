@@ -1343,22 +1343,29 @@ def scan_sc2_accounts(
 @app.get("/api/fs/list-replays")
 def list_fs_replays(
     path: str = Query(...),
+    recursive: bool = Query(default=False),
+    library_root: str | None = Query(default=None),
     session: Session = Depends(get_session),
 ) -> dict[str, Any]:
     root = normalize_path(path)
     if not root.is_dir():
         raise HTTPException(status_code=400, detail=f"不是有效的目录: {root}")
 
+    lib_base = normalize_path(library_root) if library_root else None
+
     # Smartly handle pointing at a StarCraft II / Accounts root directory.
-    accounts = discover_sc2_accounts(root)
+    accounts = discover_sc2_accounts(root) if not recursive else []
     if len(accounts) > 1 or (
         len(accounts) == 1 and not is_same_path(accounts[0]["path"], root)
     ):
         best = max(accounts, key=lambda a: a["subfolder_count"], default=None)
         library_base = (
-            normalize_path(best["path"])
-            if best and best["subfolder_count"] > 0
-            else None
+            lib_base
+            or (
+                normalize_path(best["path"])
+                if best and best["subfolder_count"] > 0
+                else None
+            )
         )
         replay_files: list[Path] = []
         for acc in accounts:
@@ -1380,14 +1387,29 @@ def list_fs_replays(
             "items": items,
         }
 
-    replay_files = sorted(
-        (p for p in root.iterdir() if p.is_file() and p.suffix.lower() == ".sc2replay"),
-        key=lambda p: p.name.lower(),
+    if recursive:
+        replay_files = sorted(
+            (
+                p
+                for p in root.rglob("*")
+                if p.is_file()
+                and p.suffix.lower() == ".sc2replay"
+                and "__pycache__" not in p.parts
+            ),
+            key=lambda p: str(p).lower(),
+        )
+    else:
+        replay_files = sorted(
+            (p for p in root.iterdir() if p.is_file() and p.suffix.lower() == ".sc2replay"),
+            key=lambda p: p.name.lower(),
+        )
+    target_siblings_base = lib_base or root
+    items, sibling_dirs = _classify_paths_with_folders(
+        session, replay_files, target_siblings_base
     )
-    items, sibling_dirs = _classify_paths_with_folders(session, replay_files, root)
     return {
         "root_path": str(root),
-        "library_root": str(root),
+        "library_root": str(target_siblings_base),
         "accounts": accounts,
         "sibling_folders": sibling_dirs,
         "items": items,

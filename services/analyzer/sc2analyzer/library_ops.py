@@ -594,20 +594,35 @@ def inspect_replay_fast(
     raw_pretty = re.sub(r"\s+", " ", raw_pretty).strip().rstrip(". ")
     pretty_name = f"{raw_pretty}{REPLAY_EXT}" if raw_pretty else target.name
 
-    flat_players = [
-        {
-            "pid": idx + 1,
-            "name": player["name"],
-            "race": player["play_race"],
-            "pick_race": player["pick_race"],
-            "is_human": player["is_human"],
-            "result": player["result"],
-            "is_winner": player["is_winner"],
-            "team": team_idx + 1,
-        }
-        for team_idx, team in enumerate(teams_data)
-        for idx, player in enumerate(team)
-    ]
+    if classified["suggested_category"] == "Archon" and len(teams_data) == 2:
+        raw_players_for_display = [
+            {
+                "pid": team_idx + 1,
+                "name": " + ".join(player["name"] for player in team),
+                "race": team[0]["play_race"],
+                "pick_race": team[0]["pick_race"],
+                "is_human": any(player["is_human"] for player in team),
+                "result": "Win" if any(player["is_winner"] for player in team) else team[0]["result"],
+                "is_winner": any(player["is_winner"] for player in team),
+                "team": team_idx + 1,
+            }
+            for team_idx, team in enumerate(teams_data)
+        ]
+    else:
+        raw_players_for_display = [
+            {
+                "pid": idx + 1,
+                "name": player["name"],
+                "race": player["play_race"],
+                "pick_race": player["pick_race"],
+                "is_human": player["is_human"],
+                "result": player["result"],
+                "is_winner": player["is_winner"],
+                "team": team_idx + 1,
+            }
+            for team_idx, team in enumerate(teams_data)
+            for idx, player in enumerate(team)
+        ]
 
     return {
         "path": str(target),
@@ -621,7 +636,7 @@ def inspect_replay_fast(
         "map_name": map_name,
         "played_at": played_at,
         "duration_sec": duration_sec,
-        "player_details": flat_players,
+        "player_details": raw_players_for_display,
         "matchup": classified["matchup"],
         "suggested_category": classified["suggested_category"],
         "folder_match_candidates": classified["folder_match_candidates"],
