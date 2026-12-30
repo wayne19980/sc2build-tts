@@ -1,5 +1,7 @@
 import type {
+  AccountTreeResult,
   EventItem,
+  FolderContentsResult,
   FolderInfo,
   FolderReplay,
   GameDetail,
@@ -8,7 +10,11 @@ import type {
   ImportFileResult,
   ImportJob,
   ImportMode,
+  ListFsReplaysResult,
   PlayerStat,
+  ReplayClassifyItem,
+  Sc2AccountFolder,
+  SiblingFolder,
   TechTiming,
   UnitLifecycle,
   UpdateGameResult,
@@ -74,6 +80,57 @@ export const api = {
     ),
   revealGame: (gameId: number) =>
     request<{ revealed: string }>(`/api/games/${gameId}/reveal`, { method: 'POST' }),
+  listFsReplays: (path: string) =>
+    request<ListFsReplaysResult>(
+      `/api/fs/list-replays?path=${encodeURIComponent(path)}`,
+    ),
+  sc2Accounts: (path?: string) =>
+    request<{
+      root_path: string
+      accounts: Sc2AccountFolder[]
+    }>(`/api/fs/sc2-accounts${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  accountTree: (path: string) =>
+    request<AccountTreeResult>(
+      `/api/fs/account-tree?path=${encodeURIComponent(path)}`,
+    ),
+  folderContents: (path: string, includeSubfolders = false, limit = 150) =>
+    request<FolderContentsResult>(
+      `/api/fs/folder-contents?path=${encodeURIComponent(path)}&include_subfolders=${includeSubfolders ? 'true' : 'false'}&limit=${limit}`,
+    ),
+  revealPath: (path: string) =>
+    request<{ revealed: string }>('/api/fs/reveal-path', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  deleteFile: (path: string) =>
+    request<{ deleted: string }>('/api/fs/delete-file', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  classifyImports: (paths: string[], baseDir?: string) =>
+    request<{ sibling_folders: SiblingFolder[]; items: ReplayClassifyItem[] }>(
+      '/api/imports/classify',
+      {
+        method: 'POST',
+        body: JSON.stringify({ paths, base_dir: baseDir ?? null }),
+      },
+    ),
+  organizeFile: (payload: {
+    path: string
+    target_path?: string | null
+    folder_id?: number | null
+    file_action?: ImportFileAction
+    new_name?: string | null
+  }) =>
+    request<{
+      path: string
+      file_name: string
+      folder_id: number | null
+      target_dir: string
+    }>('/api/fs/organize-file', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   timeline: (gameId: number, playerId?: number) =>
     request<EventItem[]>(
       `/api/games/${gameId}/timeline${playerId ? `?player_id=${playerId}` : ''}`,

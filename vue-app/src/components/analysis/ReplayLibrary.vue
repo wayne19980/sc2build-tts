@@ -17,6 +17,19 @@
             />
             <span>含子目录</span>
           </label>
+          <button
+            v-if="unanalyzedCount > 0"
+            class="analyze-btn"
+            :disabled="analyzingFolder"
+            title="解析当前目录录像的兵种、科技与经济数据"
+            @click="$emit('analyze-folder')"
+          >
+            {{
+              analyzingFolder
+                ? '正在深度分析…'
+                : `深度分析本目录 (${analyzedCount}/${totalCount})`
+            }}
+          </button>
         </div>
       </div>
 
@@ -27,6 +40,9 @@
               ? replays.length
               : `${filteredReplays.length} / ${replays.length}`
           }}
+          <template v-if="truncated && totalCount > replays.length">
+            / {{ totalCount }}
+          </template>
           场
         </span>
         <span v-if="viewMode === 'cards'" class="phase-legend">
@@ -236,7 +252,7 @@
     <div v-else-if="viewMode === 'cards'" class="replay-list">
       <div
         v-for="replay in sortedReplays"
-        :key="replay.game_id"
+        :key="replayKey(replay)"
         class="replay-card"
         draggable="true"
         @click="$emit('open', replay, filterRace)"
@@ -249,6 +265,13 @@
               {{ replayMatchup(replay) }}
             </span>
             <span class="map-duration">{{ formatClock(replay.duration_sec || 0) }}</span>
+            <span
+              v-if="replay.is_analyzed === false"
+              class="shallow-badge"
+              title="点击将自动深度分析并打开科技树"
+            >
+              浅扫描
+            </span>
             <div class="card-actions" @click.stop>
               <button
                 class="card-action-btn"
@@ -300,46 +323,51 @@
             </span>
           </div>
 
-          <div class="summary-line units-line">
-            <span class="summary-label">兵种</span>
-            <div class="chip-row">
-              <span
-                v-for="unit in unitPreview(player)"
-                :key="unit.key"
-                class="unit-chip"
-                :title="unit.name"
-              >
-                <img v-if="unit.icon" :src="unit.icon" :alt="unit.name" draggable="false" />
-                <span class="chip-count">{{ unit.count }}</span>
-              </span>
-              <span v-if="unitPreview(player).length === 0" class="none">—</span>
+          <template v-if="replay.is_analyzed === false">
+            <div class="shallow-hint">点击自动深度分析兵种与科技树</div>
+          </template>
+          <template v-else>
+            <div class="summary-line units-line">
+              <span class="summary-label">兵种</span>
+              <div class="chip-row">
+                <span
+                  v-for="unit in unitPreview(player)"
+                  :key="unit.key"
+                  class="unit-chip"
+                  :title="unit.name"
+                >
+                  <img v-if="unit.icon" :src="unit.icon" :alt="unit.name" draggable="false" />
+                  <span class="chip-count">{{ unit.count }}</span>
+                </span>
+                <span v-if="unitPreview(player).length === 0" class="none">—</span>
+              </div>
             </div>
-          </div>
 
-          <div class="summary-line tech-line">
-            <span class="summary-label">科技</span>
-            <div class="tech-groups">
-              <div v-for="phase in phases" :key="phase.key" class="tech-phase">
-                <span class="phase-label" :class="phase.key">{{ phase.short }}</span>
-                <div class="tech-icons">
-                  <span
-                    v-for="tech in phaseTech(player, phase.key)"
-                    :key="tech.tech"
-                    class="tech-chip"
-                    :title="`${techName(tech.tech)} ${formatClock(tech.t_sec)}`"
-                  >
-                    <img
-                      v-if="techIcon(tech.tech)"
-                      :src="techIcon(tech.tech)"
-                      :alt="techName(tech.tech)"
-                      draggable="false"
-                    />
-                  </span>
-                  <span v-if="phaseTech(player, phase.key).length === 0" class="none">—</span>
+            <div class="summary-line tech-line">
+              <span class="summary-label">科技</span>
+              <div class="tech-groups">
+                <div v-for="phase in phases" :key="phase.key" class="tech-phase">
+                  <span class="phase-label" :class="phase.key">{{ phase.short }}</span>
+                  <div class="tech-icons">
+                    <span
+                      v-for="tech in phaseTech(player, phase.key)"
+                      :key="tech.tech"
+                      class="tech-chip"
+                      :title="`${techName(tech.tech)} ${formatClock(tech.t_sec)}`"
+                    >
+                      <img
+                        v-if="techIcon(tech.tech)"
+                        :src="techIcon(tech.tech)"
+                        :alt="techName(tech.tech)"
+                        draggable="false"
+                      />
+                    </span>
+                    <span v-if="phaseTech(player, phase.key).length === 0" class="none">—</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
+          </template>
         </div>
       </div>
     </div>
@@ -373,7 +401,7 @@
         <tbody>
           <tr
             v-for="replay in sortedReplays"
-            :key="replay.game_id"
+            :key="replayKey(replay)"
             class="file-row"
             draggable="true"
             @dblclick="$emit('open', replay, filterRace)"
@@ -489,6 +517,9 @@ const props = defineProps<{
   hasSubfolders: boolean
   includeSubfolders: boolean
   perspectiveRace: Race | null
+  totalCount?: number
+  truncated?: boolean
+  analyzingFolder?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -498,11 +529,24 @@ const emit = defineEmits<{
   (event: 'edit-replay', replay: FolderReplay): void
   (event: 'delete-replay', replay: FolderReplay): void
   (event: 'reveal-replay', replay: FolderReplay): void
-  (event: 'drag-replay-start', gameId: number): void
+  (event: 'drag-replay-start', replay: FolderReplay): void
   (event: 'drag-replay-end'): void
   (event: 'pick-files'): void
   (event: 'drop-browser-files', files: File[]): void
+  (event: 'analyze-folder'): void
 }>()
+
+const totalCount = computed(() => props.totalCount ?? props.replays.length)
+const analyzedCount = computed(
+  () => props.replays.filter((r) => r.is_analyzed !== false).length,
+)
+const unanalyzedCount = computed(() =>
+  Math.max(0, totalCount.value - analyzedCount.value),
+)
+
+function replayKey(replay: FolderReplay): string {
+  return replay.file_path || `game-${replay.game_id}`
+}
 
 const { displayName } = useLanguage()
 const { settings } = useSettings()
@@ -676,9 +720,14 @@ function onFileInputChange(event: Event) {
 }
 
 function onDragReplayStart(event: DragEvent, replay: FolderReplay) {
-  event.dataTransfer?.setData('application/x-sc2-game-id', String(replay.game_id))
+  if (replay.game_id) {
+    event.dataTransfer?.setData('application/x-sc2-game-id', String(replay.game_id))
+  }
+  if (replay.file_path) {
+    event.dataTransfer?.setData('application/x-sc2-file-path', replay.file_path)
+  }
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
-  emit('drag-replay-start', replay.game_id)
+  emit('drag-replay-start', replay)
 }
 
 function playerHasItem(player: FolderReplayPlayer, key: string): boolean {
@@ -882,6 +931,43 @@ function techName(tech: string): string {
   color: #dcecff;
   font-size: 21px;
   font-weight: 700;
+}
+
+.analyze-btn {
+  margin-top: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #2c67a8;
+  border-radius: 5px;
+  background: rgba(29, 87, 148, 0.3);
+  color: #a9d2ff;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.analyze-btn:hover:not(:disabled) {
+  background: rgba(29, 87, 148, 0.58);
+  color: #fff;
+}
+
+.analyze-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.shallow-badge {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(255, 192, 120, 0.16);
+  color: #ffc078;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.shallow-hint {
+  padding: 8px 0 2px;
+  color: #5d7a9d;
+  font-size: 11px;
 }
 
 .subfolder-toggle {

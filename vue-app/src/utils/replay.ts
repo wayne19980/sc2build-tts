@@ -197,6 +197,47 @@ export function stripReplayExt(fileName: string): string {
   return fileName.replace(/\.sc2replay$/i, '')
 }
 
+export function formatPrettyTimestamp(iso: string | null | undefined): string {
+  if (!iso) return 'UnknownDate'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return 'UnknownDate'
+  // Match prettyPrinter.py (UTC+8)
+  const utc8 = new Date(date.getTime() + 8 * 3600 * 1000)
+  const y = utc8.getUTCFullYear()
+  const m = String(utc8.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(utc8.getUTCDate()).padStart(2, '0')
+  const hh = String(utc8.getUTCHours()).padStart(2, '0')
+  const mm = String(utc8.getUTCMinutes()).padStart(2, '0')
+  const ss = String(utc8.getUTCSeconds()).padStart(2, '0')
+  return `${y}-${m}-${d} ${hh}-${mm}-${ss}`
+}
+
+export function prettyReplayName(input: {
+  map_name?: string | null
+  played_at?: string | null
+  game_type?: string | null
+  category?: string | null
+  player_details?: MinimalPlayer[]
+}): string {
+  const players = (input.player_details || []).slice(0, 2)
+  const teams = players
+    .map((player) => {
+      const letter = raceFromName(player.race) || 'U'
+      return `${sanitizeFilenameSegment(player.name || 'Player')}(${letter})`
+    })
+    .join(' vs ')
+  const ts = formatPrettyTimestamp(input.played_at)
+  const parts = [
+    ts,
+    input.category || '',
+    input.game_type || '',
+    teams,
+    input.map_name ? `on ${sanitizeFilenameSegment(input.map_name)}` : '',
+  ].filter(Boolean)
+  const stem = sanitizeFilenameSegment(parts.join(' ')) || 'replay'
+  return `${stem}.SC2Replay`
+}
+
 export function smartReplayName(
   input: {
     map_name?: string | null

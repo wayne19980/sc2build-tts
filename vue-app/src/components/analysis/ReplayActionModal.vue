@@ -11,8 +11,11 @@
           <div class="meta-strip">
             <span class="matchup-pill">{{ matchupText }}</span>
             <span class="meta-map">{{ replay.map_name || 'Unknown Map' }}</span>
+            <button type="button" class="smart-btn" @click="applyPrettyName">
+              prettyPrint
+            </button>
             <button type="button" class="smart-btn" @click="applySmartName">
-              智能命名
+              对抗简洁
             </button>
           </div>
           <label class="field">
@@ -73,7 +76,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import type { FolderReplay, FolderTreeNode, Race } from '../../types-analysis'
-import { gameMatchup, smartReplayName, stripReplayExt } from '../../utils/replay'
+import { gameMatchup, prettyReplayName, smartReplayName, stripReplayExt } from '../../utils/replay'
 
 const props = defineProps<{
   mode: 'edit' | 'delete'
@@ -123,6 +126,18 @@ onMounted(() => {
     }
   })
 })
+
+function applyPrettyName() {
+  if (!props.replay) return
+  fileNameStem.value = stripReplayExt(
+    prettyReplayName({
+      map_name: props.replay.map_name,
+      played_at: props.replay.played_at,
+      game_type: props.replay.game_type,
+      player_details: props.replay.player_details,
+    }),
+  )
+}
 
 function applySmartName() {
   if (!props.replay) return

@@ -12,6 +12,136 @@
             «
           </button>
         </div>
+        <section class="sidebar-section account-section">
+          <div class="section-heading">
+            <span>游戏账号</span>
+            <div class="heading-actions">
+              <button
+                class="icon-button"
+                title="选择 StarCraft II 根目录"
+                @click="pickSc2Root"
+              >
+                ⋯
+              </button>
+              <button
+                class="icon-button"
+                title="刷新账号列表"
+                @click="discoverAccounts(true)"
+              >
+                ↻
+              </button>
+            </div>
+          </div>
+
+          <div v-if="sc2Accounts.length" ref="accountPickerRef" class="account-picker">
+            <button
+              type="button"
+              class="account-trigger"
+              :class="{ open: accountPickerOpen }"
+              @click="accountPickerOpen = !accountPickerOpen"
+            >
+              <span
+                class="acc-region-badge"
+                :class="`reg-${(activeAccount?.region_code || '').toLowerCase()}`"
+              >
+                {{ activeAccount?.region_label || '账号' }}
+              </span>
+              <span class="acc-trigger-info">
+                <strong class="acc-trigger-name">{{ activeAccountDisplayName }}</strong>
+                <span class="acc-trigger-id">{{ activeAccount?.account_id || '' }}</span>
+              </span>
+              <span
+                v-if="activeAccountRootCount > 0"
+                class="acc-pending-pill"
+                title="根目录待整理录像数"
+              >
+                {{ activeAccountRootCount }}
+              </span>
+              <span class="acc-caret">▾</span>
+            </button>
+
+            <div v-if="accountPickerOpen" class="account-menu" @click.stop>
+              <div
+                v-for="acc in activeMenuAccounts"
+                :key="acc.path"
+                class="account-option"
+                :class="{ active: isSamePathKey(acc.path, activeAccountPath) }"
+                @click="selectAccount(acc.path)"
+              >
+                <span
+                  class="acc-region-badge"
+                  :class="`reg-${(acc.region_code || '').toLowerCase()}`"
+                >
+                  {{ acc.region_label }}
+                </span>
+                <div class="acc-option-main">
+                  <template v-if="editingAliasPath === acc.path">
+                    <input
+                      v-model="editingAliasText"
+                      class="acc-alias-input"
+                      placeholder="输入备注名"
+                      @click.stop
+                      @keyup.enter="saveAccountAlias(acc.path)"
+                      @keyup.esc="editingAliasPath = null"
+                    />
+                  </template>
+                  <template v-else>
+                    <div class="acc-option-name">{{ accountDisplayName(acc) }}</div>
+                    <div class="acc-option-sub">
+                      <span>{{ acc.account_id }}</span>
+                      <span v-if="acc.subfolder_count">· {{ acc.subfolder_count }}目录</span>
+                    </div>
+                  </template>
+                </div>
+                <span
+                  v-if="acc.root_replay_count > 0"
+                  class="acc-pending-pill"
+                  title="待整理"
+                >
+                  {{ acc.root_replay_count }}
+                </span>
+                <button
+                  type="button"
+                  class="acc-alias-btn"
+                  title="设置备注别名"
+                  @click.stop="startEditAlias(acc)"
+                >
+                  {{ editingAliasPath === acc.path ? '✓' : '✎' }}
+                </button>
+              </div>
+
+              <button
+                v-if="emptyAccountCount > 0"
+                type="button"
+                class="account-empty-toggle"
+                @click="showEmptyAccounts = !showEmptyAccounts"
+              >
+                {{
+                  showEmptyAccounts
+                    ? `隐藏空账号 (${emptyAccountCount})`
+                    : `显示空账号 (${emptyAccountCount})`
+                }}
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="empty-hint">
+            {{
+              loadingAccounts
+                ? '正在扫描账号…'
+                : '未发现账号，点击右上角 ⋯ 选择 StarCraft II 目录'
+            }}
+          </div>
+
+          <div class="scan-status-strip" :class="scanStatusKind">
+            <span class="scan-dot" />
+            <span class="scan-text">{{ scanStatusText }}</span>
+          </div>
+          <div v-if="staleBackendWarning" class="stale-warning">
+            检测到旧版后端进程，请重启 <code>pnpm dev</code> / 桌面端以加载最新接口。
+          </div>
+        </section>
+
         <section class="sidebar-section folders-section">
           <div class="section-heading">
             <span>目录树</span>
@@ -19,93 +149,125 @@
               <button
                 class="icon-button"
                 title="新建目录"
-                @click="openCreateFolder(activeFolderId)"
+                @click="openCreateDiskFolder(activeDiskPath || activeAccountPath)"
               >
                 +
               </button>
-              <button class="icon-button" title="刷新" @click="loadFolders">↻</button>
+              <button
+                class="icon-button"
+                title="刷新目录树"
+                @click="refreshActiveTree"
+              >
+                ↻
+              </button>
             </div>
           </div>
           <div class="folder-list">
             <div
-              v-for="node in visibleFolderNodes"
-              :key="node.id"
+              v-for="node in visibleDiskNodes"
+              :key="node.path"
               class="folder-row"
               :class="{
-                active: node.id === activeFolderId,
-                'drop-target': dragOverFolderId === node.id,
+                active: isSamePathKey(node.path, activeDiskPath),
+                'drop-target': isSamePathKey(node.path, dragOverDiskPath),
               }"
-              :style="{ paddingLeft: `${8 + node.depth * 14}px` }"
+              :style="{ paddingLeft: `${8 + node.depth * 13}px` }"
               :title="node.path"
-              @click="selectFolder(node)"
-              @dragover.prevent="onFolderDragOver($event, node)"
-              @dragleave="onFolderDragLeave(node)"
-              @drop.prevent="onFolderDrop($event, node)"
+              @click="selectDiskNode(node)"
+              @dragover.prevent="onDiskDragOver($event, node)"
+              @dragleave="onDiskDragLeave(node)"
+              @drop.prevent="onDiskDrop($event, node)"
             >
               <button
-                v-if="node.hasChildren"
+                v-if="node.has_children"
                 class="folder-caret"
-                :title="expandedFolderIds.has(node.id) ? '折叠' : '展开'"
-                @click.stop="toggleFolderExpand(node.id)"
+                :title="expandedDiskPaths.has(node.path) ? '折叠' : '展开'"
+                @click.stop="toggleDiskExpand(node.path)"
               >
-                {{ expandedFolderIds.has(node.id) ? '▾' : '▸' }}
+                {{ expandedDiskPaths.has(node.path) ? '▾' : '▸' }}
               </button>
               <span v-else class="folder-caret-spacer" />
-              <span class="folder-glyph">{{ node.hasChildren ? '▤' : '▪' }}</span>
+              <span class="folder-glyph" :class="{ root: node.is_root }">
+                {{ node.is_root ? '★' : node.has_children ? '▤' : '▪' }}
+              </span>
               <span class="folder-name">{{ node.name }}</span>
-              <span class="folder-count">
-                {{
-                  node.hasChildren && node.subtreeCount !== node.game_count
-                    ? `${node.game_count}/${node.subtreeCount}`
-                    : node.game_count
-                }}
+              <span
+                class="folder-count"
+                :class="{
+                  pending: node.is_root && node.direct_count > 0,
+                  analyzed: !node.is_root && node.analyzed_count > 0 && node.analyzed_count >= node.direct_count,
+                }"
+                :title="
+                  node.analyzed_count > 0
+                    ? `已深度分析 ${node.analyzed_count} / 共 ${node.direct_count}`
+                    : `${node.direct_count} 个录像`
+                "
+              >
+                <template v-if="node.is_root">
+                  {{ node.direct_count }}
+                </template>
+                <template v-else-if="node.analyzed_count > 0">
+                  {{ node.analyzed_count }}/{{ node.direct_count }}
+                </template>
+                <template v-else-if="node.has_children && node.subtree_count !== node.direct_count">
+                  {{ node.direct_count }}/{{ node.subtree_count }}
+                </template>
+                <template v-else>{{ node.direct_count }}</template>
               </span>
               <div class="folder-actions" @click.stop>
                 <button
                   class="folder-action"
                   title="新建子目录"
-                  @click="openCreateFolder(node.id)"
+                  @click="openCreateDiskFolder(node.path)"
                 >
                   +
                 </button>
                 <button
+                  v-if="!node.is_root"
                   class="folder-action"
                   title="重命名 / 移动"
-                  @click="openEditFolder(node)"
+                  @click="openEditDiskNode(node)"
                 >
                   ✎
                 </button>
                 <button
+                  v-if="!node.is_root"
                   class="folder-action danger"
                   title="删除目录"
-                  @click="openDeleteFolder(node)"
+                  @click="openDeleteDiskNode(node)"
                 >
                   ×
                 </button>
               </div>
             </div>
-            <div v-if="!folders.length" class="empty-hint">
-              还没有目录，点击上方 + 新建或直接导入
+            <div v-if="!visibleDiskNodes.length" class="empty-hint">
+              {{ loadingTree ? '正在读取目录树…' : '选择上方账号后将自动扫描目录' }}
             </div>
           </div>
         </section>
 
         <section class="sidebar-section import-section">
-          <div class="section-heading"><span>导入录像</span></div>
-          <div class="path-row">
-            <input
-              v-model="importPath"
-              class="path-input"
-              placeholder="D:\Replays\Tournament"
-              @keyup.enter="startImport"
-            />
-            <button v-if="isDesktop" class="ghost-button choose-button" @click="chooseFolder">
-              选择
-            </button>
-          </div>
+          <div class="section-heading"><span>当前账号操作</span></div>
           <div class="import-buttons">
-            <button class="primary-button" :disabled="!importPath.trim() || importing" @click="startImport">
-              {{ importing ? '导入中…' : '导入文件夹' }}
+            <button
+              class="primary-button"
+              :disabled="!activeAccountPath || scanningInbox"
+              @click="scanCurrentAccountInbox"
+            >
+              {{
+                scanningInbox
+                  ? '扫描中…'
+                  : activeAccountRootCount > 0
+                    ? `整理待整理录像 (${activeAccountRootCount})`
+                    : '整理本账号根目录'
+              }}
+            </button>
+            <button
+              class="ghost-button file-button"
+              :disabled="!activeDiskPath || importing"
+              @click="analyzeActiveFolder"
+            >
+              {{ importing ? '分析中…' : '深度分析当前目录' }}
             </button>
             <button
               v-if="isDesktop"
@@ -116,15 +278,6 @@
               选择录像文件
             </button>
           </div>
-          <div class="import-mode-row">
-            <span>读取方式</span>
-            <select v-model="importMode">
-              <option value="group">子文件夹分别成组</option>
-              <option value="merge">全部合并到当前文件夹</option>
-              <option value="current">仅当前文件夹</option>
-            </select>
-          </div>
-          <div class="import-hint">也可以把单个 .SC2Replay 直接拖进窗口</div>
           <div v-if="importJob" class="import-status">
             <div class="import-line">
               <span>{{ importJob.phase }}</span>
@@ -441,19 +594,23 @@
         :replays="replays"
         :folder-name="activeFolderName"
         :loading="replaysLoading"
-        :has-subfolders="activeFolderHasChildren"
+        :has-subfolders="activeDiskHasChildren"
         :include-subfolders="includeSubfolders"
         :perspective-race="perspectiveRace"
+        :total-count="folderTotalCount"
+        :truncated="folderTruncated"
+        :analyzing-folder="importing"
         @open="selectGame"
         @update:perspective-race="setPerspectiveRace"
         @toggle-subfolders="setIncludeSubfolders"
         @edit-replay="openEditReplay"
         @delete-replay="openDeleteReplay"
         @reveal-replay="revealReplay"
-        @drag-replay-start="draggingGameId = $event"
+        @drag-replay-start="draggingReplay = $event"
         @drag-replay-end="onDragReplayEnd"
         @pick-files="chooseReplayFiles"
         @drop-browser-files="onDropBrowserFiles"
+        @analyze-folder="analyzeActiveFolder"
       />
     </main>
 
@@ -473,7 +630,7 @@
       v-if="folderModalState"
       :mode="folderModalState.mode"
       :folders="folders"
-      :tree-options="allFolderOptions"
+      :tree-options="accountDbFolderOptions"
       :folder="folderModalState.folder"
       :initial-parent-id="folderModalState.parentId"
       :busy="modalBusy"
@@ -488,7 +645,7 @@
       v-if="replayModalState"
       :mode="replayModalState.mode"
       :replay="replayModalState.replay"
-      :tree-options="allFolderOptions"
+      :tree-options="accountDbFolderOptions"
       :perspective-race="perspectiveRace"
       :busy="modalBusy"
       :error="modalError"
@@ -500,12 +657,15 @@
     <ImportOrganizeModal
       v-if="pendingImportEntries"
       :entries="pendingImportEntries"
-      :tree-options="allFolderOptions"
+      :tree-options="accountDbFolderOptions"
       :default-folder-id="activeFolderId"
       :perspective-race="perspectiveRace"
-      @close="pendingImportEntries = null"
+      :sibling-folders="pendingSiblingFolders"
+      :source-title="pendingSourceTitle"
+      :scope-root-path="activeAccountPath || undefined"
+      @close="closeImportOrganizeModal"
       @done="handleImportOrganizeDone"
-      @create-folder="openCreateFolder(activeFolderId)"
+      @create-folder="openCreateDiskFolder(activeAccountPath)"
       @open-game="openGameById"
     />
 
@@ -518,6 +678,7 @@ import { api } from '../../api'
 import type {
   ConstructionGroupView,
   ConstructionStripView,
+  DiskTreeNode,
   EventItem,
   FolderInfo,
   FolderReplay,
@@ -532,6 +693,8 @@ import type {
   PlayerStat,
   ProductionTaskView,
   Race,
+  Sc2AccountFolder,
+  SiblingFolder,
   SupplyInfo,
   TechTiming,
   UnitLifecycle,
@@ -575,6 +738,104 @@ import SupplyBreakdown from './SupplyBreakdown.vue'
 import UpgradeStrip from './UpgradeStrip.vue'
 
 const folders = ref<FolderInfo[]>([])
+const sc2Accounts = ref<Sc2AccountFolder[]>([])
+const activeAccountPath = ref(localStorage.getItem('sc2-active-account-path') || '')
+const loadingAccounts = ref(false)
+const accountPickerOpen = ref(false)
+const accountPickerRef = ref<HTMLElement | null>(null)
+const showEmptyAccounts = ref(false)
+const staleBackendWarning = ref(false)
+const scanError = ref('')
+const lastScanSummary = ref('')
+const accountAliases = ref<Record<string, string>>(loadAccountAliases())
+const editingAliasPath = ref<string | null>(null)
+const editingAliasText = ref('')
+
+function loadAccountAliases(): Record<string, string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem('sc2-account-aliases') || '{}')
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function accountDisplayName(acc: Sc2AccountFolder): string {
+  const alias = accountAliases.value[normKey(acc.path)]
+  if (alias) return alias
+  if (acc.player_name) return acc.player_name
+  return acc.handle ? acc.handle : acc.account_id || '未知账号'
+}
+
+const activeAccountDisplayName = computed(() =>
+  activeAccount.value ? accountDisplayName(activeAccount.value) : '选择账号',
+)
+
+const nonEmptyAccounts = computed(() =>
+  sc2Accounts.value.filter(
+    (acc) => acc.root_replay_count > 0 || acc.subfolder_count > 0,
+  ),
+)
+const emptyAccountCount = computed(
+  () => sc2Accounts.value.length - nonEmptyAccounts.value.length,
+)
+const activeMenuAccounts = computed(() =>
+  showEmptyAccounts.value || !nonEmptyAccounts.value.length
+    ? sc2Accounts.value
+    : nonEmptyAccounts.value,
+)
+
+const scanStatusKind = computed(() => {
+  if (scanError.value) return 'err'
+  if (loadingAccounts.value || loadingTree.value) return 'busy'
+  if (diskTree.value.length) return 'ok'
+  return 'idle'
+})
+
+const scanStatusText = computed(() => {
+  if (scanError.value) return scanError.value
+  if (loadingAccounts.value) return '正在识别星际2账号与游戏ID…'
+  if (loadingTree.value) return '正在浅扫当前账号目录树…'
+  if (lastScanSummary.value) return lastScanSummary.value
+  return '选择账号后自动浅扫目录树'
+})
+
+function startEditAlias(acc: Sc2AccountFolder) {
+  if (editingAliasPath.value === acc.path) {
+    saveAccountAlias(acc.path)
+    return
+  }
+  editingAliasPath.value = acc.path
+  editingAliasText.value =
+    accountAliases.value[normKey(acc.path)] || acc.player_name || ''
+}
+
+function saveAccountAlias(path: string) {
+  const key = normKey(path)
+  const text = editingAliasText.value.trim()
+  const next = { ...accountAliases.value }
+  if (text) next[key] = text
+  else delete next[key]
+  accountAliases.value = next
+  localStorage.setItem('sc2-account-aliases', JSON.stringify(next))
+  editingAliasPath.value = null
+}
+
+async function selectAccount(path: string) {
+  accountPickerOpen.value = false
+  editingAliasPath.value = null
+  if (isSamePathKey(path, activeAccountPath.value) && diskTree.value.length) return
+  activeAccountPath.value = path
+  await onAccountChange()
+}
+
+const diskTree = ref<DiskTreeNode[]>([])
+const activeDiskPath = ref('')
+const loadingTree = ref(false)
+const expandedDiskPaths = ref<Set<string>>(new Set())
+const folderTotalCount = ref(0)
+const folderTruncated = ref(false)
+
 const replays = ref<FolderReplay[]>([])
 const replaysLoading = ref(false)
 const activeFolderId = ref<number | null>(null)
@@ -583,8 +844,8 @@ const expandedFolderIds = ref<Set<number>>(loadExpandedFolderIds())
 const perspectiveRace = ref<Race | null>(loadPerspectiveRace())
 const libraryRef = ref<InstanceType<typeof ReplayLibrary> | null>(null)
 
-const draggingGameId = ref<number | null>(null)
-const dragOverFolderId = ref<number | null>(null)
+const draggingReplay = ref<FolderReplay | null>(null)
+const dragOverDiskPath = ref<string | null>(null)
 const osDragging = ref(false)
 
 const modalBusy = ref(false)
@@ -599,6 +860,9 @@ const replayModalState = ref<{
   replay: FolderReplay
 } | null>(null)
 const pendingImportEntries = ref<PendingImportEntry[] | null>(null)
+const pendingSiblingFolders = ref<SiblingFolder[]>([])
+const pendingSourceTitle = ref('')
+const scanningInbox = ref(false)
 
 const toastMessage = ref('')
 const toastKind = ref<'ok' | 'err'>('ok')
@@ -637,39 +901,72 @@ function showToast(message: string, kind: 'ok' | 'err' = 'ok') {
   }, 3000)
 }
 
-const folderTree = computed(() => buildFolderTree(folders.value))
-const visibleFolderNodes = computed(() =>
-  flattenFolderTree(folderTree.value, expandedFolderIds.value),
-)
-const allFolderOptions = computed(() => flattenFolderTree(folderTree.value))
-const activeFolderHasChildren = computed(() => {
-  if (activeFolderId.value == null) return false
-  return allFolderOptions.value.some(
-    (node) => node.id === activeFolderId.value && node.hasChildren,
-  )
-})
-
-function toggleFolderExpand(folderId: number) {
-  const next = new Set(expandedFolderIds.value)
-  if (next.has(folderId)) next.delete(folderId)
-  else next.add(folderId)
-  expandedFolderIds.value = next
-  saveExpandedFolderIds()
+function normKey(p: string | null | undefined): string {
+  return (p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 }
 
-function ensureFolderExpanded(folderId: number) {
-  if (!expandedFolderIds.value.has(folderId)) {
-    const next = new Set(expandedFolderIds.value)
-    next.add(folderId)
-    expandedFolderIds.value = next
-    saveExpandedFolderIds()
+function isSamePathKey(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false
+  return normKey(a) === normKey(b)
+}
+
+function formatAccountLabel(acc: Sc2AccountFolder): string {
+  const name = acc.player_name ? `${acc.player_name} ` : ''
+  const pending = acc.root_replay_count > 0 ? ` · ${acc.root_replay_count}待整理` : ''
+  return `${acc.region_label} · ${name}(${acc.account_id})${pending}`
+}
+
+const activeAccount = computed(
+  () => sc2Accounts.value.find((a) => isSamePathKey(a.path, activeAccountPath.value)) || null,
+)
+const activeAccountRootCount = computed(() => {
+  const rootNode = diskTree.value.find((n) => n.is_root)
+  return rootNode?.direct_count ?? activeAccount.value?.root_replay_count ?? 0
+})
+
+const visibleDiskNodes = computed(() => {
+  const hiddenPrefixes: string[] = []
+  const out: DiskTreeNode[] = []
+  for (const node of diskTree.value) {
+    const k = normKey(node.path)
+    if (hiddenPrefixes.some((p) => k.startsWith(`${p}\\`))) continue
+    out.push(node)
+    if (!node.is_root && node.has_children && !expandedDiskPaths.value.has(node.path)) {
+      hiddenPrefixes.push(k)
+    }
   }
+  return out
+})
+
+const activeDiskNode = computed(
+  () => diskTree.value.find((n) => isSamePathKey(n.path, activeDiskPath.value)) || null,
+)
+const activeDiskHasChildren = computed(() => Boolean(activeDiskNode.value?.has_children))
+
+const folderTree = computed(() => buildFolderTree(folders.value))
+const allFolderOptions = computed(() => flattenFolderTree(folderTree.value))
+const accountDbFolderOptions = computed(() => {
+  if (!activeAccountPath.value) return allFolderOptions.value
+  const prefix = normKey(activeAccountPath.value)
+  return allFolderOptions.value.filter((f) => {
+    const k = normKey(f.path)
+    return k === prefix || k.startsWith(`${prefix}\\`)
+  })
+})
+
+function toggleDiskExpand(path: string) {
+  const next = new Set(expandedDiskPaths.value)
+  if (next.has(path)) next.delete(path)
+  else next.add(path)
+  expandedDiskPaths.value = next
 }
 
 function setIncludeSubfolders(value: boolean) {
   includeSubfolders.value = value
   localStorage.setItem('sc2-include-subfolders', value ? '1' : '0')
-  if (activeFolderId.value !== null) {
+  if (activeDiskPath.value) {
+    void loadDiskContents(activeDiskPath.value)
+  } else if (activeFolderId.value !== null) {
     void loadGames(activeFolderId.value)
   }
 }
@@ -699,7 +996,7 @@ const countMode = ref<'cumulative' | 'alive'>('cumulative')
 const error = ref('')
 const backendStarting = ref(true)
 
-const importPath = ref('')
+const importPath = ref(localStorage.getItem('sc2-inbox-dir') || '')
 const importMode = ref<ImportMode>(loadImportMode())
 const importJob = ref<ImportJob | null>(null)
 const importing = ref(false)
@@ -778,9 +1075,14 @@ const brandedTimes = computed(() => [
   ...playerUnits.value.map((unit) => unit.died_t_sec || unit.born_t_sec),
 ])
 
-const activeFolderName = computed(
-  () => folders.value.find((folder) => folder.id === activeFolderId.value)?.name || '',
-)
+const activeFolderName = computed(() => {
+  if (activeDiskNode.value) {
+    return activeDiskNode.value.is_root
+      ? `${activeAccount.value?.region_label || ''} · 待整理根目录`
+      : activeDiskNode.value.name
+  }
+  return folders.value.find((folder) => folder.id === activeFolderId.value)?.name || ''
+})
 
 const selectedPlayer = computed<PlayerInfo | null>(() => {
   if (!activeGame.value || activePlayerId.value === null) return null
@@ -1095,13 +1397,22 @@ const upgradeRows = computed<UpgradeStripRow[]>(() => {
 })
 
 function handleOverlaySettingsOutside(event: MouseEvent) {
+  const target = event.target as Node
+  if (accountPickerOpen.value && !accountPickerRef.value?.contains(target)) {
+    accountPickerOpen.value = false
+    editingAliasPath.value = null
+  }
   if (!overlaySettingsOpen.value) return
-  if (overlaySettingsRef.value?.contains(event.target as Node)) return
+  if (overlaySettingsRef.value?.contains(target)) return
   overlaySettingsOpen.value = false
 }
 
 function handleOverlaySettingsKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') overlaySettingsOpen.value = false
+  if (event.key === 'Escape') {
+    overlaySettingsOpen.value = false
+    accountPickerOpen.value = false
+    editingAliasPath.value = null
+  }
 }
 
 onMounted(() => {
@@ -1200,16 +1511,147 @@ watch(time, () => {
   syncVoiceToTimeline(playing.value)
 })
 
+async function discoverAccounts(reload = false) {
+  loadingAccounts.value = true
+  scanError.value = ''
+  staleBackendWarning.value = false
+  try {
+    const res = await api.sc2Accounts(importPath.value.trim() || undefined)
+    if (res.root_path) {
+      importPath.value = res.root_path
+      localStorage.setItem('sc2-inbox-dir', res.root_path)
+    }
+    sc2Accounts.value = res.accounts || []
+    if (
+      sc2Accounts.value.length &&
+      sc2Accounts.value.every((a) => !('player_name' in a))
+    ) {
+      staleBackendWarning.value = true
+    }
+    if (!sc2Accounts.value.length) return
+
+    const exists = sc2Accounts.value.some((a) => isSamePathKey(a.path, activeAccountPath.value))
+    if (!exists || reload) {
+      activeAccountPath.value = exists
+        ? activeAccountPath.value
+        : sc2Accounts.value[0].path
+      localStorage.setItem('sc2-active-account-path', activeAccountPath.value)
+    }
+    await loadAccountTree(activeAccountPath.value, !activeDiskPath.value)
+  } catch (exc) {
+    const msg = exc instanceof Error ? exc.message : String(exc)
+    scanError.value = msg
+    error.value = msg
+  } finally {
+    loadingAccounts.value = false
+  }
+}
+
+async function pickSc2Root() {
+  if (!isDesktop) return
+  const picked = await pickDirectory()
+  if (!picked) return
+  importPath.value = picked
+  localStorage.setItem('sc2-inbox-dir', picked)
+  activeDiskPath.value = ''
+  await discoverAccounts(true)
+}
+
+async function onAccountChange() {
+  if (!activeAccountPath.value) return
+  localStorage.setItem('sc2-active-account-path', activeAccountPath.value)
+  activeGameId.value = null
+  activeGame.value = null
+  activePlayerId.value = null
+  activeDiskPath.value = ''
+  pause()
+  closeVoice()
+  await loadAccountTree(activeAccountPath.value, true)
+}
+
+async function loadAccountTree(accountPath: string, selectFirst = false) {
+  loadingTree.value = true
+  scanError.value = ''
+  try {
+    const res = await api.accountTree(accountPath)
+    diskTree.value = res.folders || []
+    if (diskTree.value.length) {
+      const rootNode = diskTree.value[0]
+      const subfolderCount = Math.max(0, diskTree.value.length - 1)
+      lastScanSummary.value = `已扫 ${subfolderCount} 个目录 · 共 ${rootNode.subtree_count} 场 · 待整理 ${rootNode.direct_count}`
+      if (rootNode) {
+        const next = new Set(expandedDiskPaths.value)
+        next.add(rootNode.path)
+        expandedDiskPaths.value = next
+      }
+      if (
+        selectFirst ||
+        !activeDiskPath.value ||
+        !diskTree.value.some((n) => isSamePathKey(n.path, activeDiskPath.value))
+      ) {
+        const target =
+          rootNode.direct_count > 0
+            ? rootNode
+            : diskTree.value.find((n) => !n.is_root) || rootNode
+        await selectDiskNode(target)
+      } else {
+        await loadDiskContents(activeDiskPath.value)
+      }
+    } else {
+      lastScanSummary.value = '该账号下没有找到录像目录'
+    }
+  } catch (exc) {
+    const msg = exc instanceof Error ? exc.message : String(exc)
+    if (msg.toLowerCase().includes('not found') || msg.includes('404')) {
+      staleBackendWarning.value = true
+      scanError.value = '目录树接口未加载（后端需重启）'
+    } else {
+      scanError.value = `扫描失败：${msg}`
+    }
+    error.value = msg
+  } finally {
+    loadingTree.value = false
+  }
+}
+
+async function refreshActiveTree() {
+  folders.value = await api.folders()
+  if (activeAccountPath.value) {
+    await loadAccountTree(activeAccountPath.value, false)
+  }
+}
+
+async function selectDiskNode(node: DiskTreeNode) {
+  activeDiskPath.value = node.path
+  activeFolderId.value = node.db_folder_id
+  activeGameId.value = null
+  activeGame.value = null
+  activePlayerId.value = null
+  pause()
+  closeVoice()
+  await loadDiskContents(node.path)
+}
+
+async function loadDiskContents(dirPath: string) {
+  replaysLoading.value = true
+  try {
+    const res = await api.folderContents(dirPath, includeSubfolders.value, 150)
+    replays.value = res.items
+    folderTotalCount.value = res.total
+    folderTruncated.value = res.truncated
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    replaysLoading.value = false
+  }
+}
+
 async function loadFolders() {
   try {
     error.value = ''
     await waitForBackend()
     folders.value = await api.folders()
-    if (activeFolderId.value === null && folders.value.length) {
-      await selectFolder(folders.value[0])
-    } else if (activeFolderId.value !== null) {
-      await loadGames(activeFolderId.value)
-    }
+    await discoverAccounts(false)
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   }
@@ -1266,19 +1708,36 @@ async function loadGames(folderId: number) {
 }
 
 async function selectGame(game: GameSummary, preferredRace?: Race | null) {
-  activeGameId.value = game.game_id
+  // If replay is shallow-scanned only (not yet deeply analyzed in DB), parse it on-demand now!
+  let targetGameId = game.game_id
+  if ((!targetGameId || (game as FolderReplay).is_analyzed === false) && game.file_path) {
+    try {
+      showToast('正在深度分析该录像…')
+      const imported = await api.importFile(game.file_path, { file_action: 'none' })
+      if (!imported.game_id) throw new Error('未能解析该录像')
+      targetGameId = imported.game_id
+      folders.value = await api.folders()
+      if (activeDiskPath.value) void loadDiskContents(activeDiskPath.value)
+    } catch (exc) {
+      error.value = exc instanceof Error ? exc.message : String(exc)
+      showToast(error.value, 'err')
+      return
+    }
+  }
+
+  activeGameId.value = targetGameId
   pause()
   time.value = 0
   try {
     error.value = ''
     const [detail, buildingEvents, unitRows, techRows, timelineRows, statRows] =
       await Promise.all([
-        api.game(game.game_id),
-        api.buildings(game.game_id),
-        api.units(game.game_id),
-        api.tech(game.game_id),
-        api.timeline(game.game_id),
-        api.stats(game.game_id),
+        api.game(targetGameId),
+        api.buildings(targetGameId),
+        api.units(targetGameId),
+        api.tech(targetGameId),
+        api.timeline(targetGameId),
+        api.stats(targetGameId),
       ])
     activeGame.value = detail
     buildings.value = buildingEvents
@@ -1403,10 +1862,9 @@ function makeEntryFromPath(path: string): PendingImportEntry {
     path,
     sourceLabel: label,
     status: 'pending',
+    selected: true,
     editStem: '',
-    editFolderId: activeFolderId.value,
-    origStem: '',
-    origFolderId: activeFolderId.value,
+    destKey: '',
   }
 }
 
@@ -1416,10 +1874,72 @@ function makeEntryFromFile(file: File): PendingImportEntry {
     file,
     sourceLabel: file.name,
     status: 'pending',
+    selected: true,
     editStem: '',
-    editFolderId: activeFolderId.value,
-    origStem: '',
-    origFolderId: activeFolderId.value,
+    destKey: '',
+  }
+}
+
+function closeImportOrganizeModal() {
+  pendingImportEntries.value = null
+  pendingSiblingFolders.value = []
+  pendingSourceTitle.value = ''
+}
+
+async function scanInboxFolder() {
+  let target = importPath.value.trim()
+  if (!target) {
+    try {
+      const detected = await api.sc2Accounts()
+      if (detected.root_path) {
+        target = detected.root_path
+        importPath.value = detected.root_path
+      }
+    } catch {
+      // fall back to folder picker
+    }
+  }
+  if (!target && isDesktop) {
+    const picked = await pickDirectory()
+    if (!picked) return
+    target = picked
+    importPath.value = picked
+  }
+  if (!target) {
+    error.value = '请先输入 StarCraft II 目录或 Replays\\Multiplayer 路径'
+    return
+  }
+  localStorage.setItem('sc2-inbox-dir', target)
+  scanningInbox.value = true
+  error.value = ''
+  try {
+    const result = await api.listFsReplays(target)
+    if (!result.items.length) {
+      showToast('未发现待整理的顶层 .SC2Replay 文件')
+      return
+    }
+    const accountCount = (result.accounts || []).filter(
+      (a) => a.root_replay_count > 0,
+    ).length
+    pendingSiblingFolders.value = result.sibling_folders || []
+    pendingSourceTitle.value =
+      accountCount > 1
+        ? `待整理录像 · ${accountCount} 个账号/区服`
+        : `待整理录像 · ${result.root_path}`
+    pendingImportEntries.value = result.items.map((meta) => ({
+      id: `${meta.path}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      path: meta.path,
+      sourceLabel: meta.file_name,
+      status: 'pending',
+      selected: true,
+      meta,
+      editStem: '',
+      destKey: '',
+    }))
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    scanningInbox.value = false
   }
 }
 
@@ -1458,14 +1978,98 @@ async function handleDropPaths(paths: string[]) {
   await startImport()
 }
 
-async function handleImportOrganizeDone(targetFolderId: number | null) {
-  folders.value = await api.folders()
-  if (targetFolderId != null) {
-    activeFolderId.value = targetFolderId
-    await loadGames(targetFolderId)
-  } else if (activeFolderId.value != null) {
-    await loadGames(activeFolderId.value)
+async function scanCurrentAccountInbox() {
+  if (!activeAccountPath.value) return
+  scanningInbox.value = true
+  error.value = ''
+  try {
+    const result = await api.listFsReplays(activeAccountPath.value)
+    if (!result.items.length) {
+      showToast('当前账号根目录没有待整理的 .SC2Replay 文件')
+      return
+    }
+    pendingSiblingFolders.value = result.sibling_folders || []
+    const label = activeAccount.value
+      ? `${activeAccount.value.region_label} · ${activeAccount.value.player_name || activeAccount.value.account_id}`
+      : result.root_path
+    pendingSourceTitle.value = `整理当前账号 · ${label}`
+    pendingImportEntries.value = result.items.map((meta) => ({
+      id: `${meta.path}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      path: meta.path,
+      sourceLabel: meta.file_name,
+      status: 'pending',
+      selected: true,
+      meta,
+      editStem: '',
+      destKey: '',
+    }))
+  } catch (exc) {
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  } finally {
+    scanningInbox.value = false
   }
+}
+
+async function analyzeActiveFolder() {
+  if (!activeDiskPath.value || importing.value) return
+  importing.value = true
+  error.value = ''
+  try {
+    importJob.value = await api.createImport(activeDiskPath.value, 'current')
+    pollImport(importJob.value.id)
+  } catch (exc) {
+    importing.value = false
+    error.value = exc instanceof Error ? exc.message : String(exc)
+  }
+}
+
+async function openCreateDiskFolder(parentPath: string | null) {
+  modalError.value = ''
+  if (!parentPath) {
+    folderModalState.value = { mode: 'create', parentId: null }
+    return
+  }
+  try {
+    const ensured = await api.createFolder({ path: parentPath })
+    folders.value = await api.folders()
+    folderModalState.value = { mode: 'create', parentId: ensured.id }
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
+  }
+}
+
+async function openEditDiskNode(node: DiskTreeNode) {
+  modalError.value = ''
+  try {
+    const ensured =
+      node.db_folder_id != null
+        ? folders.value.find((f) => f.id === node.db_folder_id) ||
+          (await api.createFolder({ path: node.path }))
+        : await api.createFolder({ path: node.path })
+    folders.value = await api.folders()
+    folderModalState.value = { mode: 'edit', folder: ensured }
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
+  }
+}
+
+async function openDeleteDiskNode(node: DiskTreeNode) {
+  modalError.value = ''
+  try {
+    const ensured =
+      node.db_folder_id != null
+        ? folders.value.find((f) => f.id === node.db_folder_id) ||
+          (await api.createFolder({ path: node.path }))
+        : await api.createFolder({ path: node.path })
+    folders.value = await api.folders()
+    folderModalState.value = { mode: 'delete', folder: ensured }
+  } catch (exc) {
+    showToast(exc instanceof Error ? exc.message : String(exc), 'err')
+  }
+}
+
+async function handleImportOrganizeDone(_targetFolderId: number | null) {
+  await refreshActiveTree()
 }
 
 // Folder CRUD modal handlers
@@ -1499,11 +2103,13 @@ async function handleCreateFolder(payload: {
   modalError.value = ''
   try {
     const created = await api.createFolder(payload)
-    if (payload.parent_id != null) ensureFolderExpanded(payload.parent_id)
     folders.value = await api.folders()
     folderModalState.value = null
     activeFolderId.value = created.id
-    await loadGames(created.id)
+    activeDiskPath.value = created.path
+    if (activeAccountPath.value) {
+      await loadAccountTree(activeAccountPath.value, false)
+    }
     showToast(`已创建目录「${created.name}」`)
   } catch (exc) {
     modalError.value = exc instanceof Error ? exc.message : String(exc)
@@ -1524,10 +2130,12 @@ async function handleEditFolder(payload: {
       name: payload.name,
       parent_id: payload.parent_id,
     })
-    if (payload.parent_id != null) ensureFolderExpanded(payload.parent_id)
     folders.value = await api.folders()
     folderModalState.value = null
-    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    activeDiskPath.value = updated.path
+    if (activeAccountPath.value) {
+      await loadAccountTree(activeAccountPath.value, false)
+    }
     showToast(`已更新目录「${updated.name}」`)
   } catch (exc) {
     modalError.value = exc instanceof Error ? exc.message : String(exc)
@@ -1558,7 +2166,7 @@ async function handleDeleteFolder(payload: {
       pause()
       closeVoice()
     }
-    await loadFolders()
+    await refreshActiveTree()
     showToast(payload.deleteFiles ? '已删除目录及磁盘文件' : '已从录像库移出目录')
   } catch (exc) {
     modalError.value = exc instanceof Error ? exc.message : String(exc)
@@ -1592,13 +2200,27 @@ async function handleEditReplay(payload: {
   modalBusy.value = true
   modalError.value = ''
   try {
+    const current = replayModalState.value?.replay
+    if (current && current.is_analyzed === false && current.file_path) {
+      const targetFolder = folders.value.find((f) => f.id === payload.folder_id)
+      await api.organizeFile({
+        path: current.file_path,
+        folder_id: targetFolder ? targetFolder.id : null,
+        target_path: targetFolder?.path,
+        file_action: 'move',
+        new_name: payload.file_name,
+      })
+      replayModalState.value = null
+      await refreshActiveTree()
+      showToast(`已更新为 ${payload.file_name}`)
+      return
+    }
     const updated = await api.updateGame(payload.gameId, {
       file_name: payload.file_name,
       folder_id: payload.folder_id,
     })
     replayModalState.value = null
-    folders.value = await api.folders()
-    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    await refreshActiveTree()
     showToast(`已更新为 ${updated.file_name}`)
   } catch (exc) {
     modalError.value = exc instanceof Error ? exc.message : String(exc)
@@ -1611,10 +2233,19 @@ async function handleDeleteReplay(payload: { gameId: number; deleteFile: boolean
   modalBusy.value = true
   modalError.value = ''
   try {
+    const current = replayModalState.value?.replay
+    if (current && current.is_analyzed === false && current.file_path) {
+      if (payload.deleteFile) {
+        await api.deleteFile(current.file_path)
+      }
+      replayModalState.value = null
+      await refreshActiveTree()
+      showToast(payload.deleteFile ? '已删除磁盘录像文件' : '浅扫描记录无需移出库')
+      return
+    }
     await api.deleteGame(payload.gameId, payload.deleteFile)
     replayModalState.value = null
-    folders.value = await api.folders()
-    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    await refreshActiveTree()
     showToast(payload.deleteFile ? '已删除录像及磁盘文件' : '已移出录像库')
   } catch (exc) {
     modalError.value = exc instanceof Error ? exc.message : String(exc)
@@ -1625,43 +2256,66 @@ async function handleDeleteReplay(payload: { gameId: number; deleteFile: boolean
 
 async function revealReplay(replay: FolderReplay) {
   try {
-    await api.revealGame(replay.game_id)
+    if (replay.is_analyzed === false && replay.file_path) {
+      await api.revealPath(replay.file_path)
+    } else if (replay.game_id) {
+      await api.revealGame(replay.game_id)
+    } else if (replay.file_path) {
+      await api.revealPath(replay.file_path)
+    }
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : String(exc), 'err')
   }
 }
 
-// Drag replay from library onto a sidebar folder to move it
-function onFolderDragOver(event: DragEvent, node: FolderTreeNode) {
-  if (draggingGameId.value != null || event.dataTransfer?.types.includes('application/x-sc2-game-id')) {
-    dragOverFolderId.value = node.id
+// Drag replay from library onto a sidebar disk folder to move it
+function onDiskDragOver(event: DragEvent, node: DiskTreeNode) {
+  if (
+    draggingReplay.value ||
+    event.dataTransfer?.types.includes('application/x-sc2-file-path') ||
+    event.dataTransfer?.types.includes('application/x-sc2-game-id')
+  ) {
+    dragOverDiskPath.value = node.path
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   }
 }
 
-function onFolderDragLeave(node: FolderTreeNode) {
-  if (dragOverFolderId.value === node.id) dragOverFolderId.value = null
+function onDiskDragLeave(node: DiskTreeNode) {
+  if (isSamePathKey(dragOverDiskPath.value, node.path)) dragOverDiskPath.value = null
 }
 
 function onDragReplayEnd() {
-  draggingGameId.value = null
-  dragOverFolderId.value = null
+  draggingReplay.value = null
+  dragOverDiskPath.value = null
 }
 
-async function onFolderDrop(event: DragEvent, node: FolderTreeNode) {
-  const rawId = event.dataTransfer?.getData('application/x-sc2-game-id')
-  const gameId = rawId ? Number(rawId) : draggingGameId.value
-  draggingGameId.value = null
-  dragOverFolderId.value = null
-  if (!gameId || !Number.isFinite(gameId)) return
+async function onDiskDrop(event: DragEvent, node: DiskTreeNode) {
+  const replay = draggingReplay.value
+  const rawFilePath = event.dataTransfer?.getData('application/x-sc2-file-path') || replay?.file_path || ''
+  const rawGameId = event.dataTransfer?.getData('application/x-sc2-game-id')
+  const gameId = rawGameId ? Number(rawGameId) : replay?.game_id
+  draggingReplay.value = null
+  dragOverDiskPath.value = null
 
-  const replay = replays.value.find((item) => item.game_id === gameId)
-  if (replay && replay.folder_id === node.id) return
+  if (!rawFilePath && !gameId) return
+  if (rawFilePath && isSamePathKey(rawFilePath.replace(/[\\/][^\\/]+$/, ''), node.path)) return
 
   try {
-    await api.updateGame(gameId, { folder_id: node.id })
-    folders.value = await api.folders()
-    if (activeFolderId.value != null) await loadGames(activeFolderId.value)
+    if (gameId && replay?.is_analyzed !== false) {
+      let targetFolderId = node.db_folder_id
+      if (targetFolderId == null) {
+        const ensured = await api.createFolder({ path: node.path })
+        targetFolderId = ensured.id
+      }
+      await api.updateGame(gameId, { folder_id: targetFolderId })
+    } else if (rawFilePath) {
+      await api.organizeFile({
+        path: rawFilePath,
+        target_path: node.path,
+        file_action: 'move',
+      })
+    }
+    await refreshActiveTree()
     showToast(`已移动到「${node.name}」`)
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : String(exc), 'err')
@@ -1671,7 +2325,10 @@ async function onFolderDrop(event: DragEvent, node: FolderTreeNode) {
 async function chooseFolder() {
   try {
     const selected = await pickDirectory()
-    if (selected) importPath.value = selected
+    if (selected) {
+      importPath.value = selected
+      localStorage.setItem('sc2-inbox-dir', selected)
+    }
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc)
   }
@@ -1839,8 +2496,7 @@ function pollImport(jobId: string) {
       importJob.value = job
       if (job.status === 'done' || job.status === 'failed') {
         importing.value = false
-        await loadFolders()
-        if (activeFolderId.value !== null) await loadGames(activeFolderId.value)
+        await refreshActiveTree()
       } else {
         pollImport(jobId)
       }
@@ -1989,6 +2645,306 @@ function pollImport(jobId: string) {
 .icon-button {
   width: 24px;
   height: 24px;
+}
+
+.account-section {
+  flex: none;
+  padding: 11px 12px;
+}
+
+.account-picker {
+  position: relative;
+}
+
+.account-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid #24466f;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #0b182a, #07101d);
+  color: #e4f1ff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.account-trigger:hover,
+.account-trigger.open {
+  border-color: #4f9cf9;
+  background: #0e1e33;
+}
+
+.acc-region-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: #1b2f48;
+  color: #b7cde6;
+}
+
+.acc-region-badge.reg-cn {
+  background: rgba(235, 97, 97, 0.22);
+  color: #ff9c9c;
+}
+
+.acc-region-badge.reg-us {
+  background: rgba(116, 192, 252, 0.2);
+  color: #82c8ff;
+}
+
+.acc-region-badge.reg-eu {
+  background: rgba(105, 219, 124, 0.2);
+  color: #7ee390;
+}
+
+.acc-region-badge.reg-kr {
+  background: rgba(177, 151, 252, 0.22);
+  color: #c5adff;
+}
+
+.acc-region-badge.reg-ptr {
+  background: rgba(255, 192, 120, 0.2);
+  color: #ffc078;
+}
+
+.acc-trigger-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.acc-trigger-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+  color: #eef6ff;
+}
+
+.acc-trigger-id {
+  font-size: 10px;
+  color: #6f8cad;
+  font-variant-numeric: tabular-nums;
+}
+
+.acc-pending-pill {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(88, 166, 255, 0.24);
+  color: #9ecbff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.acc-caret {
+  flex: none;
+  color: #6b88ab;
+  font-size: 10px;
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 360px;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid #2a5382;
+  border-radius: 9px;
+  background: #081220;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+  scrollbar-width: thin;
+  scrollbar-color: #31527a transparent;
+}
+
+.account-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.account-option:hover {
+  background: #10233b;
+}
+
+.account-option.active {
+  background: rgba(47, 108, 175, 0.28);
+  outline: 1px solid rgba(88, 166, 255, 0.45);
+}
+
+.acc-option-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.acc-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e4f1ff;
+}
+
+.acc-option-sub {
+  display: flex;
+  gap: 5px;
+  font-size: 10px;
+  color: #6886a8;
+}
+
+.acc-alias-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #6a88aa;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.account-option:hover .acc-alias-btn,
+.account-option.active .acc-alias-btn {
+  opacity: 1;
+}
+
+.acc-alias-btn:hover {
+  background: #1b385c;
+  color: #fff;
+}
+
+.acc-alias-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #3d7fc4;
+  border-radius: 4px;
+  background: #040912;
+  color: #eef6ff;
+  font-size: 11px;
+  outline: none;
+}
+
+.account-empty-toggle {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px;
+  border: 0;
+  border-top: 1px solid #152840;
+  background: transparent;
+  color: #6d89aa;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.account-empty-toggle:hover {
+  color: #b7d6fa;
+}
+
+.scan-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(11, 22, 39, 0.72);
+  border: 1px solid #152942;
+  color: #7d99ba;
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.scan-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #5c7a9c;
+}
+
+.scan-status-strip.busy {
+  border-color: #2b598a;
+  color: #9ecbff;
+}
+
+.scan-status-strip.busy .scan-dot {
+  background: #58a6ff;
+  animation: status-pulse 1s ease-in-out infinite;
+}
+
+.scan-status-strip.ok .scan-dot {
+  background: #69db7c;
+}
+
+.scan-status-strip.err {
+  border-color: rgba(224, 92, 92, 0.5);
+  background: rgba(88, 28, 28, 0.35);
+  color: #ffaaaa;
+}
+
+.scan-status-strip.err .scan-dot {
+  background: #ff6b6b;
+}
+
+.scan-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stale-warning {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(210, 153, 34, 0.5);
+  border-radius: 6px;
+  background: rgba(210, 153, 34, 0.14);
+  color: #ffd37a;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.stale-warning code {
+  color: #fff0c2;
+}
+
+.folder-glyph.root {
+  color: #e6b850;
+}
+
+.folder-count.pending {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(88, 166, 255, 0.22);
+  color: #8cc4ff;
+  font-weight: 700;
+}
+
+.folder-count.analyzed {
+  color: #69db7c;
 }
 
 .folders-section {

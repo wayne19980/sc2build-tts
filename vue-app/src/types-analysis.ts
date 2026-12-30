@@ -188,6 +188,10 @@ export interface FolderReplayPlayer {
 
 export interface FolderReplay extends GameSummary {
   player_details: FolderReplayPlayer[]
+  is_analyzed?: boolean
+  pretty_name?: string
+  display_label?: string
+  suggested_category?: string
 }
 
 export interface VoiceStep {
@@ -275,4 +279,86 @@ export interface FolderTreeNode extends FolderInfo {
   hasChildren: boolean
   subtreeCount: number
   children: FolderTreeNode[]
+}
+
+export type NameTemplateMode = 'pretty' | 'matchup'
+
+export interface SiblingFolder {
+  name: string
+  path: string
+  folder_id: number | null
+}
+
+export interface ReplayClassifyItem {
+  path: string
+  file_name: string
+  file_size?: number
+  pretty_name: string
+  category?: string
+  game_type?: string
+  real_type?: string
+  display_label?: string
+  map_name?: string | null
+  played_at?: string | null
+  duration_sec?: number
+  matchup?: string
+  suggested_category: string
+  suggested_folder_id: number | null
+  suggested_folder_name: string | null
+  suggested_disk_path: string | null
+  account_id?: string
+  handle?: string
+  region_code?: string
+  region_label?: string
+  source_dir?: string
+  player_details?: Pick<
+    FolderReplayPlayer,
+    'pid' | 'name' | 'race' | 'result' | 'is_winner'
+  >[]
+  error: string | null
+}
+
+export interface Sc2AccountFolder {
+  path: string
+  account_id: string
+  handle: string
+  player_name?: string
+  region_code: string
+  region_label: string
+  root_replay_count: number
+  subfolder_count: number
+}
+
+export interface DiskTreeNode {
+  path: string
+  name: string
+  is_root: boolean
+  parent_path: string | null
+  depth: number
+  direct_count: number
+  subtree_count: number
+  has_children: boolean
+  db_folder_id: number | null
+  analyzed_count: number
+}
+
+export interface AccountTreeResult {
+  root_path: string
+  folders: DiskTreeNode[]
+}
+
+export interface FolderContentsResult {
+  path: string
+  total: number
+  truncated: boolean
+  analyzed_in_view: number
+  items: FolderReplay[]
+}
+
+export interface ListFsReplaysResult {
+  root_path: string
+  library_root?: string | null
+  accounts?: Sc2AccountFolder[]
+  sibling_folders: SiblingFolder[]
+  items: ReplayClassifyItem[]
 }
