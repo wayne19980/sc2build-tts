@@ -682,7 +682,6 @@ import type {
   EventItem,
   FolderInfo,
   FolderReplay,
-  FolderTreeNode,
   GameDetail,
   GameSummary,
   ImportJob,
@@ -840,7 +839,6 @@ const replays = ref<FolderReplay[]>([])
 const replaysLoading = ref(false)
 const activeFolderId = ref<number | null>(null)
 const includeSubfolders = ref(localStorage.getItem('sc2-include-subfolders') === '1')
-const expandedFolderIds = ref<Set<number>>(loadExpandedFolderIds())
 const perspectiveRace = ref<Race | null>(loadPerspectiveRace())
 const libraryRef = ref<InstanceType<typeof ReplayLibrary> | null>(null)
 
@@ -867,19 +865,6 @@ const scanningInbox = ref(false)
 const toastMessage = ref('')
 const toastKind = ref<'ok' | 'err'>('ok')
 let toastTimer: ReturnType<typeof setTimeout> | null = null
-
-function loadExpandedFolderIds(): Set<number> {
-  try {
-    const raw = JSON.parse(localStorage.getItem('sc2-expanded-folders') || '[]')
-    return new Set(Array.isArray(raw) ? raw.map(Number).filter(Number.isFinite) : [])
-  } catch {
-    return new Set()
-  }
-}
-
-function saveExpandedFolderIds() {
-  localStorage.setItem('sc2-expanded-folders', JSON.stringify([...expandedFolderIds.value]))
-}
 
 function loadPerspectiveRace(): Race | null {
   const raw = localStorage.getItem('sc2-filter-race')
@@ -908,12 +893,6 @@ function normKey(p: string | null | undefined): string {
 function isSamePathKey(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false
   return normKey(a) === normKey(b)
-}
-
-function formatAccountLabel(acc: Sc2AccountFolder): string {
-  const name = acc.player_name ? `${acc.player_name} ` : ''
-  const pending = acc.root_replay_count > 0 ? ` · ${acc.root_replay_count}待整理` : ''
-  return `${acc.region_label} · ${name}(${acc.account_id})${pending}`
 }
 
 const activeAccount = computed(
@@ -1682,16 +1661,6 @@ async function waitForBackend(timeoutMs = 180_000): Promise<void> {
   )
 }
 
-async function selectFolder(folder: FolderInfo) {
-  activeFolderId.value = folder.id
-  activeGameId.value = null
-  activeGame.value = null
-  activePlayerId.value = null
-  pause()
-  closeVoice()
-  await loadGames(folder.id)
-}
-
 async function loadGames(folderId: number) {
   replaysLoading.value = true
   try {
@@ -1886,63 +1855,6 @@ function closeImportOrganizeModal() {
   pendingSourceTitle.value = ''
 }
 
-async function scanInboxFolder() {
-  let target = importPath.value.trim()
-  if (!target) {
-    try {
-      const detected = await api.sc2Accounts()
-      if (detected.root_path) {
-        target = detected.root_path
-        importPath.value = detected.root_path
-      }
-    } catch {
-      // fall back to folder picker
-    }
-  }
-  if (!target && isDesktop) {
-    const picked = await pickDirectory()
-    if (!picked) return
-    target = picked
-    importPath.value = picked
-  }
-  if (!target) {
-    error.value = '请先输入 StarCraft II 目录或 Replays\\Multiplayer 路径'
-    return
-  }
-  localStorage.setItem('sc2-inbox-dir', target)
-  scanningInbox.value = true
-  error.value = ''
-  try {
-    const result = await api.listFsReplays(target)
-    if (!result.items.length) {
-      showToast('未发现待整理的顶层 .SC2Replay 文件')
-      return
-    }
-    const accountCount = (result.accounts || []).filter(
-      (a) => a.root_replay_count > 0,
-    ).length
-    pendingSiblingFolders.value = result.sibling_folders || []
-    pendingSourceTitle.value =
-      accountCount > 1
-        ? `待整理录像 · ${accountCount} 个账号/区服`
-        : `待整理录像 · ${result.root_path}`
-    pendingImportEntries.value = result.items.map((meta) => ({
-      id: `${meta.path}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      path: meta.path,
-      sourceLabel: meta.file_name,
-      status: 'pending',
-      selected: true,
-      meta,
-      editStem: '',
-      destKey: '',
-    }))
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
-  } finally {
-    scanningInbox.value = false
-  }
-}
-
 async function chooseReplay() {
   await chooseReplayFiles()
 }
@@ -2073,21 +1985,6 @@ async function handleImportOrganizeDone(_targetFolderId: number | null) {
 }
 
 // Folder CRUD modal handlers
-function openCreateFolder(parentId?: number | null) {
-  modalError.value = ''
-  folderModalState.value = { mode: 'create', parentId: parentId ?? null }
-}
-
-function openEditFolder(folder: FolderInfo) {
-  modalError.value = ''
-  folderModalState.value = { mode: 'edit', folder }
-}
-
-function openDeleteFolder(folder: FolderInfo) {
-  modalError.value = ''
-  folderModalState.value = { mode: 'delete', folder }
-}
-
 function closeFolderModal() {
   if (modalBusy.value) return
   folderModalState.value = null
@@ -2319,18 +2216,6 @@ async function onDiskDrop(event: DragEvent, node: DiskTreeNode) {
     showToast(`已移动到「${node.name}」`)
   } catch (exc) {
     showToast(exc instanceof Error ? exc.message : String(exc), 'err')
-  }
-}
-
-async function chooseFolder() {
-  try {
-    const selected = await pickDirectory()
-    if (selected) {
-      importPath.value = selected
-      localStorage.setItem('sc2-inbox-dir', selected)
-    }
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc)
   }
 }
 
