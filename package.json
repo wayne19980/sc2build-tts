@@ -9,7 +9,7 @@
     "version:bump": "node scripts/bump-version.mjs",
     "tauri": "pnpm --dir vue-app tauri",
     "tauri:dev": "pnpm --dir vue-app tauri:dev",
-    "tauri:build": "pnpm --dir vue-app tauri:build"
+    "tauri:build": "node scripts/build-all.mjs"
   },
   "packageManager": "pnpm@10.34.7"
 }

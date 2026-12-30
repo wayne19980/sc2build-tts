@@ -80,6 +80,8 @@ jobs:
 
       - name: Build Tauri app
         working-directory: vue-app
+        env:
+          SC2_SKIP_SIDECAR: "1"
         shell: pwsh
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {

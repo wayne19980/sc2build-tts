@@ -30,5 +30,9 @@ function runShell(command) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-run(resolvePython(), [join('scripts', 'build_sidecar.py')])
-runShell('pnpm --dir vue-app tauri:build')
+if (process.env.SC2_SKIP_SIDECAR !== '1') {
+  run(resolvePython(), [join('scripts', 'build_sidecar.py')])
+} else {
+  console.log('SC2_SKIP_SIDECAR=1: skipping sidecar rebuild')
+}
+runShell('pnpm --dir vue-app exec tauri build')
